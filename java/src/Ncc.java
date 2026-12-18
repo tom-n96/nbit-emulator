@@ -1,0 +1,300 @@
+import java.math.BigInteger;
+import java.util.*;
+import java.util.regex.*;
+import static java.math.BigInteger.ONE;
+
+/** Freestanding integer C frontend. The typed expression and statement records
+ * are the intermediate representation consumed by NccBackend. */
+public final class Ncc {
+    record Type(int bits, boolean unsigned) {}
+    record Token(String text, int line) {}
+    record Variable(String name, Type type, int slot) {}
+    record Expr(String op, Type type, Object data, List<Expr> args) {
+        Expr(String op, Type type, Object data, Expr... args) {
+            this(op,type,data,List.of(args));
+        }
+        Expr child(int i) { return args.get(i); }
+    }
+    record Stmt(String op, Expr expr, List<Stmt> children) {
+        Stmt(String op, Expr expr, Stmt... children) { this(op,expr,List.of(children)); }
+    }
+    record Function(String name, Type result, List<Variable> params, int start) {}
+    record Body(Function fn, int slots, Stmt code) {}
+
+    private static final Pattern TOKEN = Pattern.compile(
+        "(?s)\\s+|//[^\\n]*|/\\*.*?\\*/|[a-zA-Z_]\\w*|[0-9]\\w*|<<=|>>=|\\+\\+|--|<<|>>|&&|\\|\\||[+*/%<>=!&|^-]=|.");
+    private static final List<String> OPS = List.of(
+        "= += -= *= /= %= &= |= ^= <<= >>=", "||", "&&", "|", "^", "&", "== !=", "< > <= >=", "<< >>", "+ -", "* / %");
+    private static final Set<String> TYPES = Set.of("char","short","int","long","unsigned","signed","nint","nuint","void","_BitInt");
+    private static final Set<String> KEYWORDS = Set.of("return","if","else","while","for","break","continue","do","struct","enum","switch","case","goto","sizeof","static","const","float","double","typedef");
+    final int bits;
+    final Type integer;
+    final List<Token> tokens = new ArrayList<>();
+    final Map<String,Function> functions = new LinkedHashMap<>();
+    final Deque<Map<String,Variable>> scopes = new ArrayDeque<>();
+    int pos, slots, loops;
+    Function current;
+
+    public static String compile(String source,int bits) {
+        return new Ncc(source,bits).compile();
+    }
+
+    private Ncc(String source,int bits) {
+        Cpu.bytes(bits);
+        this.bits=bits;
+        integer=new Type(Math.min(32,bits),false);
+        Matcher m=TOKEN.matcher(source);
+        int line=1;
+        while (m.find()) {
+            String t=m.group();
+            if (!t.isBlank() && !t.startsWith("//") && !t.startsWith("/*")) tokens.add(new Token(t,line));
+            line+=(int)t.chars().filter(c->c=='\n').count();
+        }
+        tokens.add(new Token("<end>",line));
+    }
+
+    private IllegalArgumentException error(String message) {
+        return new IllegalArgumentException("ncc line "+tokens.get(pos).line+": "+message+" near '"+peek()+"'");
+    }
+    private String peek() { return tokens.get(pos).text; }
+    private String next() {
+        if (peek().equals("<end>")) throw error("unexpected end of input");
+        return tokens.get(pos++).text;
+    }
+    private boolean take(String s) { if (!peek().equals(s)) return false; pos++; return true; }
+    private void require(String s) { if (!take(s)) throw error("expected "+s); }
+    private String name() {
+        if (!peek().matches("[a-zA-Z_]\\w*") || TYPES.contains(peek()) || KEYWORDS.contains(peek()))
+            throw error("expected identifier");
+        return next();
+    }
+    private Type type() {
+        if (take("void")) return new Type(0,false);
+        if (take("nint")) return new Type(bits,false);
+        if (take("nuint")) return new Type(bits,true);
+        boolean u=take("unsigned"), signed=!u && take("signed");
+        int width;
+        if (take("_BitInt")) {
+            require("(");
+            try { width=Integer.parseInt(next()); }
+            catch (NumberFormatException ex) { throw error("expected constant bit width"); }
+            require(")");
+            if (width<(u?1:2)) throw error("invalid _BitInt width");
+        } else if (take("char")) width=8;
+        else if (take("short")) { take("int"); width=16; }
+        else if (take("long")) { take("long"); take("int"); width=64; }
+        else if (take("int") || u || signed) width=integer.bits;
+        else throw error("expected integer type");
+        if (width>bits) throw error("type is wider than the CPU");
+        return new Type(width,u);
+    }
+
+    // Collect all signatures before parsing bodies to allow mutual recursion.
+    private String compile() {
+        while (!peek().equals("<end>")) {
+            Type result=type();
+            String id=name();
+            require("(");
+            List<Variable> params=new ArrayList<>();
+            if (!take(")")) {
+                if (!take("void")) do {
+                    Type t=type();
+                    if (t.bits==0) throw error("void parameter");
+                    params.add(new Variable(name(),t,params.size()));
+                } while (take(","));
+                require(")");
+            }
+            if (functions.putIfAbsent(id,new Function(id,result,params,pos))!=null)
+                throw error("duplicate function "+id);
+            require("{");
+            int depth=1;
+            while (depth>0) {
+                String t=next();
+                if (t.equals("{")) depth++;
+                if (t.equals("}")) depth--;
+            }
+        }
+        if (!functions.containsKey("main") || !functions.get("main").params.isEmpty())
+            throw error("define main with no arguments");
+        List<Body> program=new ArrayList<>();
+        for (Function fn:functions.values()) {
+            current=fn;
+            pos=fn.start;
+            slots=fn.params.size();
+            scopes.push(new HashMap<>());
+            for (Variable v:fn.params) define(v);
+            require("{");
+            Stmt body=block();
+            program.add(new Body(fn,slots,body));
+            scopes.pop();
+        }
+        return new NccBackend(bits).generate(program);
+    }
+
+    private void define(Variable v) {
+        if (scopes.peek().putIfAbsent(v.name,v)!=null) throw error("duplicate variable "+v.name);
+    }
+    private Stmt block() {
+        List<Stmt> code=new ArrayList<>();
+        while (!take("}")) code.add(statement());
+        return new Stmt("block",null,code);
+    }
+    private Expr condition() {
+        require("("); Expr test=value(expression(0)); require(")"); return test;
+    }
+    private Stmt statement() {
+        if (take("{")) {
+            scopes.push(new HashMap<>());
+            Stmt body=block();
+            scopes.pop();
+            return body;
+        }
+        if (take("return")) {
+            Expr e=peek().equals(";") ? null : expression(0);
+            if ((e==null)!=(current.result.bits==0)) throw error("return type mismatch");
+            require(";");
+            return new Stmt("return",e==null ? null : cast(e,current.result));
+        }
+        if (take("if")) {
+            Expr test=condition();
+            Stmt yes=statement();
+            return new Stmt("if",test,yes,take("else") ? statement() : new Stmt("block",null));
+        }
+        if (take("while")) {
+            Expr test=condition();
+            loops++; Stmt body=statement(); loops--;
+            return new Stmt("loop",test,body,new Stmt("block",null));
+        }
+        if (take("for")) {
+            require("("); scopes.push(new HashMap<>());
+            Stmt init=statement();
+            Expr test=peek().equals(";") ? constant(ONE,integer) : value(expression(0));
+            require(";");
+            Stmt update=new Stmt("eval",peek().equals(")") ? null : expression(0));
+            require(")");
+            loops++; Stmt body=statement(); loops--;
+            scopes.pop();
+            return new Stmt("block",null,init,new Stmt("loop",test,body,update));
+        }
+        if (peek().equals("break") || peek().equals("continue")) {
+            if (loops==0) throw error("outside a loop");
+            String op=next(); require(";"); return new Stmt(op,null);
+        }
+        if (TYPES.contains(peek())) {
+            Type t=type();
+            if (t.bits==0) throw error("void variable");
+            List<Stmt> code=new ArrayList<>();
+            do {
+                Variable var=new Variable(name(),t,slots++);
+                define(var);
+                if (take("=")) code.add(new Stmt("eval",new Expr("store",t,var,cast(expression(0),t))));
+            } while (take(","));
+            require(";");
+            return new Stmt("block",null,code);
+        }
+        Expr e=peek().equals(";") ? null : expression(0);
+        require(";");
+        return new Stmt("eval",e);
+    }
+
+    private Expr value(Expr e) {
+        if (e.type.bits==0) throw error("void expression used as a value");
+        return e;
+    }
+    private Expr cast(Expr e,Type to) {
+        value(e);
+        return e.type.equals(to) ? e : new Expr("cast",to,null,e);
+    }
+    private Type promote(Type t) { return t.bits<integer.bits ? integer : t; }
+    private Expr constant(BigInteger n,Type t) { return new Expr("constant",t,n); }
+    private Expr literal(String token) {
+        String s=token.toLowerCase(Locale.ROOT);
+        String digits=s.replaceFirst("(u(ll?)?|ll?u?)$","");
+        String suffix=s.substring(digits.length());
+        int radix=digits.startsWith("0x") ? 16 : digits.startsWith("0b") ? 2 : digits.startsWith("0") ? 8 : 10;
+        BigInteger n;
+        try { n=new BigInteger(radix==16 || radix==2 ? digits.substring(2) : digits,radix); }
+        catch (NumberFormatException ex) { throw error("invalid literal "+token); }
+        int size=suffix.contains("l") ? 64 : integer.bits;
+        boolean u=suffix.contains("u");
+        if (!u && radix!=10 && n.bitLength()==size) u=true;
+        if (n.bitLength()>(u ? size : size-1)) size=Math.min(64,bits);
+        if (!u && radix!=10 && n.bitLength()==size) u=true;
+        if (n.bitLength()>(u ? size : size-1)) size=bits;
+        if (n.bitLength()>bits || size>bits) throw error("literal exceeds CPU width");
+        return constant(n,new Type(size,u || n.bitLength()==bits));
+    }
+
+    private Expr expression(int min) {
+        Expr left=unary();
+        for (;;) {
+            int level=0;
+            while (level<OPS.size() && !(" "+OPS.get(level)+" ").contains(" "+peek()+" ")) level++;
+            if (level==OPS.size() || level<min) return left;
+            String op=next();
+            Expr right=expression(level==0 ? 0 : level+1);
+            if (level==0) {
+                if (!left.op.equals("load")) throw error("assignment requires a variable");
+                if (!op.equals("=")) right=binary(op.substring(0,op.length()-1),left,right);
+                left=new Expr("store",left.type,left.data,cast(right,left.type));
+            } else left=binary(op,left,right);
+        }
+    }
+
+    private Expr binary(String op,Expr a,Expr b) {
+        Type x=promote(value(a).type), y=promote(value(b).type);
+        if (op.equals("&&") || op.equals("||")) return new Expr(op,integer,null,a,b);
+        if (op.equals("<<") || op.equals(">>")) return new Expr(op,x,null,cast(a,x),cast(b,y));
+        Type common=x.bits==y.bits ? new Type(x.bits,x.unsigned||y.unsigned) : x.bits>y.bits ? x : y;
+        boolean cmp=Set.of("==","!=","<",">","<=",">=").contains(op);
+        return new Expr(op,cmp ? integer : common,null,cast(a,common),cast(b,common));
+    }
+
+    private Expr change(Expr e,String op,boolean post) {
+        if (!e.op.equals("load")) throw error("increment requires a variable");
+        return new Expr(post ? "post" : "pre",e.type,e.data,e,constant(op.equals("++") ? ONE : ONE.negate(),e.type));
+    }
+    private Expr unary() {
+        if (peek().equals("++") || peek().equals("--")) {
+            String op=next(); return change(unary(),op,false);
+        }
+        if (Set.of("!","~","-","+").contains(peek())) {
+            String op=next();
+            Expr e=value(unary());
+            if (op.equals("!")) return new Expr("!",integer,null,e);
+            e=cast(e,promote(e.type));
+            return op.equals("+") ? e : new Expr("u"+op,e.type,null,e);
+        }
+        Expr e;
+        if (take("(")) {
+            if (TYPES.contains(peek())) {
+                Type t=type(); require(")");
+                if (t.bits==0) throw error("void cast unsupported");
+                return cast(unary(),t);
+            }
+            e=expression(0); require(")");
+        } else if (Character.isDigit(peek().charAt(0))) e=literal(next());
+        else {
+            String id=name();
+            if (take("(")) {
+                Function fn=functions.get(id);
+                if (fn==null || scopes.stream().anyMatch(scope->scope.containsKey(id))) throw error("unknown function "+id);
+                List<Expr> args=new ArrayList<>();
+                if (!take(")")) {
+                    do { args.add(expression(0)); } while (take(","));
+                    require(")");
+                }
+                if (args.size()!=fn.params.size()) throw error("wrong argument count for "+id);
+                for (int i=0;i<args.size();i++) args.set(i,cast(args.get(i),fn.params.get(i).type));
+                e=new Expr("call",fn.result,fn,args);
+            } else {
+                Variable var=null;
+                for (Map<String,Variable> scope:scopes) if ((var=scope.get(id))!=null) break;
+                if (var==null) throw error("undeclared variable "+id);
+                e=new Expr("load",var.type,var);
+            }
+        }
+        if (peek().equals("++") || peek().equals("--")) return change(e,next(),true);
+        return e;
+    }
+}

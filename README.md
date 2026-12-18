@@ -1,4 +1,25 @@
-# nbit-emulator
+# nBit Emulator and ncc
+
+The Java 17 emulator and the ncc compiler are in [java/](java/). The original C# source remains here and on [main](https://github.com/tom-n96/nbit-emulator/tree/main).
+
+## Build and run
+
+Use a JDK 17 or newer. No external libraries are required.
+
+```sh
+cd java
+sh build.sh
+./ncc examples/factorial.c --bits 128 --run
+java -jar nbit.jar
+```
+
+The first command after the build compiles and runs 30 factorial on a 128-bit CPU. The last opens the Swing editor. For Eclipse, import the existing project in java/.
+
+* [Emulator guide](java/README.md) covers engines, the 74181 and carry lookahead, full-width addressing, sparse memory and Windows build instructions.
+* [ncc guide](java/NCC.md) describes the freestanding integer C subset, generated assembly, ABI and current limitations.
+* [Examples](java/examples/) include recursive Fibonacci, factorial, assembly multiplication and memory access beyond 64 bits.
+
+## Original C# project notes
 Proof of concept emulation of a RISC cpu with adjustable n-bit arithmetic.<br>
 
 This is the C# port of my previous project. Performance is not great on this platform, but optimization will come in the future.

@@ -1,0 +1,5 @@
+; 128-bit CPU. The first eight bytes go below 2^64, the last eight above it.
+mov.m #0x112233445566778899aabbccddeeff00,&0xfffffffffffffff8
+mov.m &0xfffffffffffffff8,&0x10000000000002000
+mov.m &0x10000000000002000,r4
+stop
