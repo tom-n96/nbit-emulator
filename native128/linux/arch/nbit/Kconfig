@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config NBIT
+    def_bool y
+    select GENERIC_CLOCKEVENTS
+    select GENERIC_IRQ_SHOW
+    select GENERIC_SCHED_CLOCK
+    select GENERIC_CPU_DEVICES
+    select GENERIC_ATOMIC64
+    select HAVE_PAGE_SIZE_4KB
+    select IRQ_DOMAIN
+    select SPARSE_IRQ
+
+config 128BIT
+    def_bool y
+
+config CPU_BIG_ENDIAN
+    def_bool y
+
+config MMU
+    def_bool n
+
+config PGTABLE_LEVELS
+    int
+    default 2
+
+config NR_CPUS
+    int
+    default 1
+
+config HZ
+    int
+    default 100

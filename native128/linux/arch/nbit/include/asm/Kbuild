@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0
+generic-y += string.h
+generic-y += irqflags.h
+generic-y += cmpxchg.h
+generic-y += cache.h
+generic-y += extable.h
+generic-y += kvm_para.h
+generic-y += user.h
+generic-y += spinlock_types.h
+generic-y += spinlock.h
+generic-y += qrwlock_types.h
+generic-y += qrwlock.h

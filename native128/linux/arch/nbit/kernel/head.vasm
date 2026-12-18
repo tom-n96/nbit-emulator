@@ -1,0 +1,15 @@
+; Firmware enters with a high SP, translation off and interrupts masked.
+.global _start
+_start:
+mov #exception,r4
+mtsr vbr,r4
+clr r4
+mtsr status,r4
+; start_kernel(void). Its object must be supplied by the kernel build.
+call.m #C_73746172745F6B65726E656C
+halt
+exception:
+mfsr cause,r4
+mfsr epc,r5
+mfsr badaddr,r6
+halt

@@ -1,0 +1,5 @@
+.global _start
+_start:
+; ncc encodes the case-sensitive C symbol "main" as C_ + hex.
+call.m #C_6D61696E
+halt

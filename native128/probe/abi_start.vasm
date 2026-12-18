@@ -1,0 +1,11 @@
+.global _start
+_start:
+call.m #C_6E6269745F6972715F616269
+cmp #1,r4
+jz go
+clr r4
+halt
+go:
+mov #0x8000000000000000000000000000002a,r4
+call.m #C_6E6269745F636865636B5F616269
+halt

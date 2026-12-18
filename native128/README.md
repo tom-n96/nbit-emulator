@@ -18,11 +18,11 @@ curl -fsSL https://raw.githubusercontent.com/torvalds/linux/v6.12/lib/math/int_s
 sh native128/test-linux.sh build/int_sqrt.c
 ```
 
-The test verifies the SHA-256 of Linux v6.12 lib/math/int_sqrt.c. It uses the host C preprocessor with the isolated headers in this directory. The supplied __fls helper and empty symbol-export macro replace kernel dependencies. The script appends a standalone test entry point, compiles the result with ncc, executes it on the high-address target and checks floor(sqrt(2^128 - 1)) = 18446744073709551615. This tests one unmodified source file outside Kbuild. The headers here are test scaffolding.
+The test verifies the SHA-256 of Linux v6.12 lib/math/int_sqrt.c. It uses the host C preprocessor with the isolated headers in this directory. The supplied __fls helper and empty symbol-export macro replace kernel dependencies. The script links separate caller and entry objects, compiles the result with ncc, executes it on the high-address target and checks floor(sqrt(2^128 - 1)) = 18446744073709551615. This tests one unmodified source file outside Kbuild. The headers here are test scaffolding.
 
 ## ABI and boot
 
-Big-endian, 8-bit char, 16-bit short, 32-bit int, 128-bit long, long long, pointers and stack slots. Calls and absolute branches use full-width targets. PC starts at 0x80000000000000000000000000100000, SP starts 16 MiB above it, and the machine starts in physical supervisor mode. The assembler resolves labels against the selected origin. Boot128 loads a flat, single-unit image directly. The C frontend adds address-of for local scalars, basic typed dereference and assignment, pointer plus/minus integer, casts and sizeof. Supported pointee access sizes are 1, 2, 4, 8 and 16 bytes. There is no full C pointer type checker or general alias analysis. Use unsigned long for pointer-sized unsigned integers.
+Big-endian, 8-bit char, 16-bit short, 32-bit int, 128-bit long, long long, pointers and stack slots. Calls and absolute branches use full-width targets. PC starts at 0x80000000000000000000000000100000, SP starts 16 MiB above it, and the machine starts in physical supervisor mode. The assembler resolves labels against the selected origin. Boot128 also loads linked .nimg images with 128-bit base, entry and stack addresses. The C frontend adds address-of for local scalars, basic typed dereference and assignment, pointer plus/minus integer, casts and sizeof. Supported pointee access sizes are 1, 2, 4, 8 and 16 bytes. There is no full C pointer type checker or general alias analysis. Use unsigned long for pointer-sized unsigned integers.
 
 ## Privileged architecture
 
@@ -33,6 +33,6 @@ Big-endian, 8-bit char, 16-bit short, 32-bit int, 128-bit long, long long, point
 * PTBR points to a physical 4 KiB root page. Fifteen levels index virtual bits 127–124 then fourteen 8-bit groups down through bit 12. The remaining 12 bits select a byte. Each big-endian 16-byte entry holds an aligned physical base. Bit 0 is valid. Leaf bits 1, 2, 3 and 4 grant read, write, execute and user access. The interpreter walks the tree on demand without a TLB. The debugger reads physical memory.
 * CAS Ra,Re,Rn compares the aligned 128-bit word pointed to by Ra with Re, stores Rn on equality and returns the previous word in Re. FENCE executes a JVM full fence. CAS is indivisible in this single-core interpreter only.
 
-## Remaining Linux work
+## Linux port
 
-Linux v6.12's generic bitsperlong.h selects 32 or 64 bits, and linux/types.h uses unsigned long for uintptr_t. A real port needs an architecture tree, consistent kernel and UAPI types, a compiler capable of GNU kernel C and inline assembly, object format and relocation support, a linker and Kbuild integration. Kernel entry, exception and context-switch assembly, memory management, interrupt and clock drivers, system calls, and userspace ABI support remain open. Neither a 64-bit ABI nor running a host kernel demonstrates native 128-bit Linux.
+See the [Kbuild instructions and current limits](KBUILD.md) for the arch/nbit overlay, kernel patch, native ABI and Linux math tests, and the incomplete vmlinux build.

@@ -1,0 +1,318 @@
+--- a/include/acpi/actypes.h
++++ b/include/acpi/actypes.h
+@@ -113,7 +113,16 @@
+  *
+  ******************************************************************************/
+ 
+-#if ACPI_MACHINE_WIDTH == 64
++#if ACPI_MACHINE_WIDTH == 128
++typedef signed long acpi_native_int;
++typedef unsigned long acpi_size;
++typedef unsigned long acpi_io_address;
++typedef unsigned long acpi_physical_address;
++#define ACPI_MAX_PTR (~0UL)
++#define ACPI_SIZE_MAX (~0UL)
++#define ACPI_USE_NATIVE_DIVIDE
++#define ACPI_USE_NATIVE_MATH64
++#elif ACPI_MACHINE_WIDTH == 64
+ 
+ #ifndef ACPI_USE_SYSTEM_INTTYPES
+ 
+--- a/include/asm-generic/bitops/__ffs.h
++++ b/include/asm-generic/bitops/__ffs.h
+@@ -14,7 +14,13 @@
+ {
+ 	unsigned int num = 0;
+ 
+-#if BITS_PER_LONG == 64
++#if BITS_PER_LONG == 128
++    if (!(word & 0xffffffffffffffffUL)) {
++        num += 64;
++        word >>= 64;
++    }
++#endif
++#if BITS_PER_LONG >= 64
+ 	if ((word & 0xffffffff) == 0) {
+ 		num += 32;
+ 		word >>= 32;
+--- a/include/asm-generic/bitops/__fls.h
++++ b/include/asm-generic/bitops/__fls.h
+@@ -14,8 +14,14 @@
+ {
+ 	unsigned int num = BITS_PER_LONG - 1;
+ 
+-#if BITS_PER_LONG == 64
+-	if (!(word & (~0ul << 32))) {
++#if BITS_PER_LONG == 128
++    if (!(word >> 64)) {
++        num -= 64;
++        word <<= 64;
++    }
++#endif
++#if BITS_PER_LONG >= 64
++    if (!(word & (~0ul << (BITS_PER_LONG-32)))) {
+ 		num -= 32;
+ 		word <<= 32;
+ 	}
+--- a/include/asm-generic/bitops/fls64.h
++++ b/include/asm-generic/bitops/fls64.h
+@@ -23,7 +23,7 @@
+ 		return fls(h) + 32;
+ 	return fls(x);
+ }
+-#elif BITS_PER_LONG == 64
++#elif BITS_PER_LONG >= 64
+ static __always_inline int fls64(__u64 x)
+ {
+ 	if (x == 0)
+--- a/include/asm-generic/bitops/sched.h
++++ b/include/asm-generic/bitops/sched.h
+@@ -12,7 +12,9 @@
+  */
+ static inline int sched_find_first_bit(const unsigned long *b)
+ {
+-#if BITS_PER_LONG == 64
++#if BITS_PER_LONG == 128
++    return __ffs(b[0]);
++#elif BITS_PER_LONG == 64
+ 	if (b[0])
+ 		return __ffs(b[0]);
+ 	return __ffs(b[1]) + 64;
+--- a/include/asm-generic/cmpxchg-local.h
++++ b/include/asm-generic/cmpxchg-local.h
+@@ -20,7 +20,7 @@
+ 	/*
+ 	 * Sanity checking, compile-time.
+ 	 */
+-	if (size == 8 && sizeof(unsigned long) != 8)
++	if (size == 8 && sizeof(unsigned long) < 8)
+ 		wrong_size_cmpxchg(ptr);
+ 
+ 	raw_local_irq_save(flags);
+@@ -37,7 +37,16 @@
+ 		if (prev == (old & 0xffffffffu))
+ 			*(u32 *)ptr = (new & 0xffffffffu);
+ 		break;
+-	case 8: prev = *(u64 *)ptr;
++	case 16:
++#ifdef CONFIG_128BIT
++        prev = *(volatile unsigned long *)ptr;
++        if (prev == old)
++            *(volatile unsigned long *)ptr = new;
++        break;
++#else
++        wrong_size_cmpxchg(ptr);
++#endif
++    case 8: prev = *(u64 *)ptr;
+ 		if (prev == old)
+ 			*(u64 *)ptr = (u64)new;
+ 		break;
+--- a/include/asm-generic/cmpxchg.h
++++ b/include/asm-generic/cmpxchg.h
+@@ -59,7 +59,15 @@
+ 		return ret;
+ #endif /* __xchg_u32 */
+ 
+-#ifdef CONFIG_64BIT
++#ifdef CONFIG_128BIT
++    case 16:
++        local_irq_save(flags);
++        ret = *(volatile unsigned long *)ptr;
++        *(volatile unsigned long *)ptr = x;
++        local_irq_restore(flags);
++        return ret;
++#endif
++#if defined(CONFIG_64BIT) || defined(CONFIG_128BIT)
+ 	case 8:
+ #ifdef __xchg_u64
+ 		return __xchg_u64(x, ptr);
+--- a/include/asm-generic/div64.h
++++ b/include/asm-generic/div64.h
+@@ -26,7 +26,7 @@
+ #include <linux/types.h>
+ #include <linux/compiler.h>
+ 
+-#if BITS_PER_LONG == 64
++#if BITS_PER_LONG >= 64
+ 
+ /**
+  * do_div - returns 2 values: calculate remainder and update new dividend
+--- a/include/linux/bitops.h
++++ b/include/linux/bitops.h
+@@ -203,6 +203,9 @@
+ 
+ static inline unsigned int fls_long(unsigned long l)
+ {
++#if BITS_PER_LONG == 128
++    return l ? __fls(l) + 1 : 0;
++#endif
+ 	if (sizeof(l) == 4)
+ 		return fls(l);
+ 	return fls64(l);
+@@ -242,7 +245,7 @@
+ #if BITS_PER_LONG == 32
+ 	if (((u32)word) == 0UL)
+ 		return __ffs((u32)(word >> 32)) + 32;
+-#elif BITS_PER_LONG != 64
++#elif BITS_PER_LONG != 64 && BITS_PER_LONG != 128
+ #error BITS_PER_LONG not 32 or 64
+ #endif
+ 	return __ffs((unsigned long)word);
+--- a/include/linux/compiler_types.h
++++ b/include/linux/compiler_types.h
+@@ -167,7 +167,9 @@
+ #endif
+ 
+ /* Compiler specific macros. */
+-#ifdef __clang__
++#if defined(__NCC__) && defined(__nbit__)
++#include <asm/compiler.h>
++#elif defined(__clang__)
+ #include <linux/compiler-clang.h>
+ #elif defined(__GNUC__)
+ /* The above compilers also define __GNUC__, so order is important here. */
+--- a/include/linux/hash.h
++++ b/include/linux/hash.h
+@@ -17,8 +17,14 @@
+ #elif BITS_PER_LONG == 64
+ #define hash_long(val, bits) hash_64(val, bits)
+ #define GOLDEN_RATIO_PRIME GOLDEN_RATIO_64
++#elif BITS_PER_LONG == 128
++#define GOLDEN_RATIO_PRIME 0x61c8864680b583eaf9ce60302e76e41bUL
++static inline unsigned int hash_long(unsigned long value, unsigned int bits)
++{
++    return (value * GOLDEN_RATIO_PRIME) >> (128 - bits);
++}
+ #else
+-#error Wordsize not 32 or 64
++#error Unsupported word size
+ #endif
+ 
+ /*
+@@ -92,7 +98,10 @@
+ {
+ 	unsigned long val = (unsigned long)ptr;
+ 
+-#if BITS_PER_LONG == 64
++#if BITS_PER_LONG == 128
++    val ^= val >> 64;
++#endif
++#if BITS_PER_LONG >= 64
+ 	val ^= (val >> 32);
+ #endif
+ 	return (u32)val;
+--- a/include/linux/math64.h
++++ b/include/linux/math64.h
+@@ -7,7 +7,7 @@
+ #include <asm/div64.h>
+ #include <vdso/math64.h>
+ 
+-#if BITS_PER_LONG == 64
++#if BITS_PER_LONG >= 64
+ 
+ #define div64_long(x, y) div64_s64((x), (y))
+ #define div64_ul(x, y)   div64_u64((x), (y))
+--- a/include/linux/types.h
++++ b/include/linux/types.h
+@@ -158,7 +158,9 @@
+ typedef unsigned int __bitwise slab_flags_t;
+ typedef unsigned int __bitwise fmode_t;
+ 
+-#ifdef CONFIG_PHYS_ADDR_T_64BIT
++#ifdef CONFIG_128BIT
++typedef unsigned long phys_addr_t;
++#elif defined(CONFIG_PHYS_ADDR_T_64BIT)
+ typedef u64 phys_addr_t;
+ #else
+ typedef u32 phys_addr_t;
+--- a/scripts/as-version.sh
++++ b/scripts/as-version.sh
+@@ -7,6 +7,10 @@
+ # skip the version check.)
+ 
+ set -e
++if [ "${SRCARCH:-}" = nbit ] && [ "$("$1" --version 2>/dev/null)" = "nbit-cc 0.1.0" ]; then
++    echo "NBIT 100"
++    exit 0
++fi
+ 
+ # Convert the version string x.y.z to a canonical 5 or 6-digit form.
+ get_canonical_version()
+--- a/scripts/cc-version.sh
++++ b/scripts/cc-version.sh
+@@ -5,6 +5,10 @@
+ # Also, perform the minimum version check.
+ 
+ set -e
++if [ "${SRCARCH:-}" = nbit ] && [ "$("$1" --version 2>/dev/null)" = "nbit-cc 0.1.0" ]; then
++    echo "NBIT 100"
++    exit 0
++fi
+ 
+ # Print the C compiler name and some version components.
+ get_c_compiler_info()
+--- a/scripts/ld-version.sh
++++ b/scripts/ld-version.sh
+@@ -5,6 +5,10 @@
+ # Also, perform the minimum version check.
+ 
+ set -e
++if [ "${SRCARCH:-}" = nbit ] && [ "$("$1" --version 2>/dev/null)" = "nbit-ld 0.1.0" ]; then
++    echo "NBIT 100"
++    exit 0
++fi
+ 
+ # Convert the version string x.y.z to a canonical 5 or 6-digit form.
+ get_canonical_version()
+--- a/scripts/mod/Makefile
++++ b/scripts/mod/Makefile
+@@ -1,6 +1,9 @@
+ # SPDX-License-Identifier: GPL-2.0
+ CFLAGS_REMOVE_empty.o += $(CC_FLAGS_LTO)
+ 
++ifeq ($(SRCARCH),nbit)
++HOSTCFLAGS_file2alias.o += -DNBIT_HOST_TOOLS
++endif
+ hostprogs-always-y	+= modpost mk_elfconfig
+ always-y		+= empty.o
+ 
+--- a/scripts/mod/file2alias.c
++++ b/scripts/mod/file2alias.c
+@@ -12,10 +12,27 @@
+ 
+ #include "modpost.h"
+ #include "devicetable-offsets.h"
++#ifdef __APPLE__
++#define uuid_t linux_device_uuid_t
++#endif
+ 
+ /* We use the ELF typedefs for kernel_ulong_t but bite the bullet and
+  * use either stdint.h or inttypes.h for the rest. */
+-#if KERNEL_ELFCLASS == ELFCLASS32
++#if defined(NBIT_HOST_TOOLS)
++typedef unsigned __int128 kernel_ulong_t;
++static inline kernel_ulong_t nbit_reverse(kernel_ulong_t x, unsigned int bytes)
++{
++    kernel_ulong_t result = 0;
++    while (bytes--) {
++        result = (result << 8) | (x & 255);
++        x >>= 8;
++    }
++    return result;
++}
++#undef bswap
++#define bswap(x) ((typeof(x))nbit_reverse((x), sizeof(x)))
++#define BITS_PER_LONG 128
++#elif KERNEL_ELFCLASS == ELFCLASS32
+ typedef Elf32_Addr	kernel_ulong_t;
+ #define BITS_PER_LONG 32
+ #else
+@@ -743,7 +760,7 @@
+ 	for (i = min / BITS_PER_LONG; i < max / BITS_PER_LONG + 1; i++)
+ 		arr[i] = TO_NATIVE(arr[i]);
+ 	for (i = min; i < max; i++)
+-		if (arr[i / BITS_PER_LONG] & (1ULL << (i%BITS_PER_LONG)))
++		if (arr[i / BITS_PER_LONG] & ((kernel_ulong_t)1 << (i%BITS_PER_LONG)))
+ 			sprintf(alias + strlen(alias), "%X,*", i);
+ }
+ 

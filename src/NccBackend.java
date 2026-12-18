@@ -38,11 +38,17 @@ final class NccBackend {
     private void test(String reg) { emit("cmp r3,"+reg); }
     private void negate(String reg) { emit("inv "+reg,"add.b #1,"+reg); }
 
-    String generate(List<Ncc.Body> bodies) {
+    String generate(List<Ncc.Body> bodies,Map<String,Ncc.Function> symbols,Set<String> internal) {
         for (Ncc.Body b:bodies) names.put(b.fn().name(),"FN_"+names.size());
         out.append("; ncc | ").append(bits).append("-bit target | R4 returns the result\n");
-        mark("_start");
-        call(names.get("main")); emit("stop");
+        if (symbols==null) {
+            mark("_start");
+            call(names.get("main")); emit("stop");
+        } else for (var fn:symbols.values()) {
+            String symbol=Link128.symbol(fn.name());
+            names.put(fn.name(),symbol);
+            if (fn.start()>=0 && !internal.contains(fn.name())) emit(".global "+symbol);
+        }
         for (Ncc.Body body:bodies) function(body);
         for (String helper:helpers) runtime(helper);
         return out.toString();

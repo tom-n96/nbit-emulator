@@ -25,6 +25,7 @@ public class Tests {
         AluTests.run();
         MemoryTests.run();
         BoardTests.run();
+        LinkTests.run();
         NccTests.run();
         String source = Files.readString(Path.of("examples/multiplicationtest.vasm"));
         EngineTests.run(source);

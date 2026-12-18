@@ -1,0 +1,18 @@
+; arch_local_save_flags returns bit 1 of STATUS as a Boolean.
+.global C_617263685F6C6F63616C5F736176655F666C616773
+C_617263685F6C6F63616C5F736176655F666C616773:
+mfsr status,r4
+and #2,r4
+rra r4
+ret
+
+; arch_local_irq_restore preserves status bits unrelated to interrupts.
+.global C_617263685F6C6F63616C5F6972715F726573746F7265
+C_617263685F6C6F63616C5F6972715F726573746F7265:
+mfsr status,r5
+bic #2,r5
+and #1,r4
+rla r4
+bis r4,r5
+mtsr status,r5
+ret

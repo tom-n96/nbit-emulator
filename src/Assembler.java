@@ -21,6 +21,20 @@ public final class Assembler {
     final ByteArrayOutputStream out = new ByteArrayOutputStream();
     final int width;
     boolean resolving;
+    Link128.Unit unit;
+    static Link128.Unit object(String source) {
+        Assembler asm=new Assembler(128);
+        asm.origin=BigInteger.ZERO;
+        asm.unit=new Link128.Unit();
+        String[] lines=source.split("\\R");
+        asm.pass(lines);
+        asm.labels.forEach((name,value)->asm.unit.labels.put(name,value.intValueExact()));
+        asm.resolving=true;
+        asm.out.reset();
+        asm.pass(lines);
+        asm.unit.code=asm.out.toByteArray();
+        return asm.unit;
+    }
     BigInteger origin;
 
     private Assembler(int bits) { width = Cpu.bytes(bits); }
@@ -45,7 +59,7 @@ public final class Assembler {
         for (int i = 0; i < lines.length; i++) {
             try {
                 String s = lines[i].strip();
-                int comment = s.indexOf(';', s.lastIndexOf('"') + 1);
+                int comment = s.startsWith(";") ? 0 : s.indexOf(';', s.lastIndexOf('"') + 1);
                 if (comment >= 0) s = s.substring(0, comment).strip();
                 var m = LABEL.matcher(s);
                 if (m.find()) {
@@ -64,7 +78,7 @@ public final class Assembler {
                 throw new IllegalArgumentException("Line " + (i+1) + " — " + e.getMessage(), e);
             }
         }
-        if (out.size() == 0) throw new IllegalArgumentException("Empty program");
+        if (unit==null && out.size() == 0) throw new IllegalArgumentException("Empty program");
     }
 
     BigInteger number(String s) {
@@ -73,13 +87,16 @@ public final class Assembler {
         if (s.matches("[0-9A-F]+H")) return new BigInteger(s.substring(0,s.length()-1),16);
         if (s.matches("[01]+B")) return new BigInteger(s.substring(0,s.length()-1),2);
         if (s.matches("[+-]?[0-9]+")) return new BigInteger(s);
-        if (!resolving && s.matches("[A-Z_]\\w*")) return BigInteger.ZERO;
+        if ((!resolving || unit!=null) && s.matches("[A-Z_]\\w*")) return BigInteger.ZERO;
         throw new IllegalArgumentException("Unknown label or number " + s);
     }
 
     void word(int value) { out.write(value >>> 8); out.write(value); }
 
     void line(String s) {
+        if (unit!=null && s.toLowerCase(Locale.ROOT).startsWith(".global ")) {
+            unit.exports.add(s.substring(8).strip().toUpperCase(Locale.ROOT)); return;
+        }
         String[] parts = s.split("\\s+",2);
         String[] op = parts[0].toUpperCase(Locale.ROOT).split("\\.",-1);
         String name = op[0];
@@ -113,6 +130,8 @@ public final class Assembler {
         });
         if (condition >= 0) {
             if (args.startsWith("(") && args.endsWith(")")) args = args.substring(1,args.length()-1);
+            if (unit!=null && resolving && !labels.containsKey(args))
+                throw new IllegalArgumentException("Relative jump must be local");
             int delta = resolving ? number(args).subtract(origin).subtract(BigInteger.valueOf(out.size()+2L)).intValueExact() : 0;
             if (delta < -511 || delta > 511) throw new IllegalArgumentException("Jump out of range");
             word(0x2000 | condition << 10 | (delta < 0 ? 512 : 0) | Math.abs(delta));
@@ -142,8 +161,8 @@ public final class Assembler {
         emit(dst,size);
     }
 
-    record Arg(int reg, int mode, BigInteger extra, boolean relative, boolean wide) {
-        Arg(int reg, int mode, BigInteger extra) { this(reg,mode,extra,false,false); }
+    record Arg(int reg, int mode, BigInteger extra, boolean relative, boolean wide,String symbol) {
+        Arg(int reg, int mode, BigInteger extra) { this(reg,mode,extra,false,false,null); }
     }
 
     int register(String s) {
@@ -159,12 +178,16 @@ public final class Assembler {
         if (value.bitLength()>width*8 || (reg==3 && value.signum()<0))
             throw new IllegalArgumentException("Address out of range");
         boolean wide=width>2 && (symbol || value.signum()<0 || value.bitLength()>(reg==2 ? 15 : 16));
-        return new Arg(reg,1,value,relative,wide);
+        return new Arg(reg,1,value,relative,wide,symbol ? text : null);
     }
 
     Arg parse(String s) {
         if (s.matches("R[0-9]+")) return new Arg(register(s),0,null);
-        if (s.startsWith("#")) return new Arg(2,3,number(s.substring(1)));
+        if (s.startsWith("#")) {
+            String text=s.substring(1);
+            boolean symbol=text.matches("[A-Z_]\\w*") && !text.matches("[0-9A-F]+H");
+            return new Arg(2,3,number(text),false,false,symbol ? text : null);
+        }
         if (s.startsWith("&")) return indexed(3,s.substring(1),false);
         if (s.startsWith("@")) {
             boolean inc = s.endsWith("+");
@@ -179,6 +202,10 @@ public final class Assembler {
     void emit(Arg arg, int size) {
         if (arg.extra == null) return;
         int length=arg.mode==1 ? (arg.wide ? width : 2) : size;
+        if (unit!=null && resolving && arg.symbol!=null) {
+            if (length!=16) throw new IllegalArgumentException("Symbol needs a 128-bit relocation");
+            unit.refs.add(new Link128.Ref(out.size(),arg.symbol,arg.relative));
+        }
         BigInteger value=arg.extra;
         if (arg.relative) value=value.subtract(origin.add(BigInteger.valueOf((long)out.size()+length)));
         byte[] bytes=value.toByteArray();

@@ -1,0 +1,47 @@
+#!/bin/bash
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+if [[ ${1:-} == --version ]]; then echo 'nbit-cc 0.1.0'; exit; fi
+if [[ ${1:-} == -print-file-name=plugin ]]; then echo plugin; exit; fi
+args=()
+mode=
+dest=
+while (($#)); do
+    case "$1" in
+        -c|-E|-S) mode=$1 ;;
+        -o) shift; dest=$1 ;;
+        -I|-include|-isystem|-x|-imacros|-iquote) args+=("$1" "$2"); shift ;;
+        -D*|-U*|-I*|-nostdinc|-P|-std=gnu11|-std=gnu17|-MD|-MMD|-Wp,*|*.c|*.S|/dev/null|-) args+=("$1") ;;
+        -fno-function-sections|-fno-data-sections|-fverbose-asm|-fshort-wchar|-funsigned-char|-fno-common|-fno-PIE|-fno-strict-aliasing|-fno-delete-null-pointer-checks|-O2|-fno-stack-protector|-fomit-frame-pointer|-fno-strict-overflow|-fno-stack-check|-Wall|-Wundef|-Werror=*|-Wno-*|-Wmissing-declarations|-Wmissing-prototypes|-Wframe-larger-than=*|-Wvla|-Wextra|-Wunused|-Werror|-ffreestanding|-fno-builtin) ;;
+        *) echo "nbit-cc: unsupported flag $1" >&2; exit 1 ;;
+    esac
+    shift
+done
+cpp=(cc -E -P -undef -D__NCC__=100 -D__SIZEOF_INT128__=16 -D__nbit__ -D__SIZEOF_LONG__=16 -D__SIZEOF_POINTER__=16 -D__SIZEOF_LONG_LONG__=16 -D__CHAR_BIT__=8 -D__SIZEOF_INT__=4 -D__BYTE_ORDER__=4321 -D__ORDER_BIG_ENDIAN__=4321 -D__ORDER_LITTLE_ENDIAN__=1234)
+if [[ $mode == -E ]]; then
+    if [[ -n $dest ]]; then args+=(-o "$dest"); fi
+    exec "${cpp[@]}" "${args[@]}"
+fi
+[[ ( $mode == -c || $mode == -S ) && -n $dest ]] || exit 1
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/error" "$tmp/unit.i" "$tmp/unit.nobj"; rmdir "$tmp"' EXIT
+"${cpp[@]}" "${args[@]}" -o "$tmp/unit.i"
+if [[ $mode == -S ]]; then
+    if [[ "$dest" == *devicetable-offsets.s || "$dest" == *bounds.s || "$dest" == *asm-offsets.s ]]; then
+        python3 "$root/native128/layout.py" "$tmp/unit.i" "$dest"
+        exit
+    fi
+    echo "nbit-cc: no kernel assembly lowering for $dest" >&2
+    exit 1
+fi
+if ! java -jar "$root/nbit.jar" obj128 "$tmp/unit.i" "$tmp/unit.nobj" 2>"$tmp/error"; then
+    cat "$tmp/error" >&2
+    line=$(sed -n 's/^ncc line \([0-9]*\):.*/\1/p' "$tmp/error" | head -1)
+    if [[ -n $line ]]; then
+        echo "$dest, preprocessed source line $line" >&2
+        sed -n "${line}p" "$tmp/unit.i" | cut -c1-240 >&2
+    fi
+    exit 1
+fi
+cat "$tmp/error" >&2
+cp "$tmp/unit.nobj" "$dest"

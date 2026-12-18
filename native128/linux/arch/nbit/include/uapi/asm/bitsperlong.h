@@ -1,0 +1,5 @@
+#ifndef NBIT_UAPI_BITSPERLONG_H
+#define NBIT_UAPI_BITSPERLONG_H
+#define __BITS_PER_LONG 128
+#define __BITS_PER_LONG_LONG 128
+#endif

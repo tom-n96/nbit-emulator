@@ -9,7 +9,14 @@ public final class Ncc {
     record Type(int bits, boolean unsigned, Type target) {
         Type(int bits,boolean unsigned) { this(bits,unsigned,null); }
     }
-    private boolean native128;
+    private boolean native128,object;
+    private final Set<String> internal=new HashSet<>();
+    private final Deque<Function> pending=new ArrayDeque<>();
+    static String unit(String source) {
+        Ncc c=new Ncc(source,128);
+        c.native128=c.object=true;
+        return c.compile();
+    }
     public static String compile128(String source) {
         Ncc c=new Ncc(source,128);
         c.native128=true;
@@ -76,18 +83,68 @@ public final class Ncc {
             throw error("expected identifier");
         return next();
     }
+    private final Map<String,BigInteger> enumerators=new HashMap<>();
+    private final Map<String,Type> externalData=new HashMap<>();
+    private final Map<String,Type> aliases=new HashMap<>();
+    private final Set<String> opaque=new HashSet<>();
+    private boolean startsType() { return TYPES.contains(peek()) || aliases.containsKey(peek()); }
+    private void balanced(String open,String close) {
+        require(open);
+        int depth=1;
+        while (depth>0) {
+            String t=next();
+            if (t.equals(open)) depth++;
+            if (t.equals(close)) depth--;
+        }
+    }
+    private void typedef() {
+        if (peek().equals("struct") || peek().equals("union")) {
+            next();
+            if (!peek().equals("{")) name();
+            if (peek().equals("{")) balanced("{","}");
+            while (take("*")) {}
+            opaque.add(name()); require(";"); return;
+        }
+        if (opaque.contains(peek())) {
+            next(); opaque.add(name()); require(";"); return;
+        }
+        Type t=type();
+        if (take("(")) {
+            require("*"); opaque.add(name()); require(")");
+            balanced("(",")"); require(";"); return;
+        }
+        String key=name();
+        if (take("__attribute__")) {
+            require("("); require("("); require("aligned"); require("(");
+            if (!take(Integer.toString(t.bits/8))) throw error("unsupported non-natural alignment");
+            require(")"); require(")"); require(")");
+        }
+        Type old=aliases.putIfAbsent(key,t);
+        if (old!=null && !old.equals(t)) throw error("conflicting typedef "+key);
+        require(";");
+    }
     private Type type() {
-        Type t=scalar();
+        if (native128) while (take("const") || take("volatile") || take("__restrict")) {}
+        if (native128 && (peek().equals("struct") || peek().equals("union") || opaque.contains(peek()))) {
+            if (take("struct") || take("union")) name(); else next();
+            if (!take("*")) return new Type(-1,false);
+            Type ptr=new Type(bits,true,new Type(0,false));
+            while (take("*")) ptr=new Type(bits,true,ptr);
+            return ptr;
+        }
+        Type t=aliases.containsKey(peek()) ? aliases.get(next()) : scalar();
         while (native128 && take("*")) t=new Type(128,true,t);
         return t;
     }
     private Type scalar() {
+        if (native128 && take("_Bool")) return new Type(1,true);
         if (take("void")) return new Type(0,false);
         if (take("nint")) return new Type(bits,false);
         if (take("nuint")) return new Type(bits,true);
-        boolean u=take("unsigned"), signed=!u && take("signed");
+        boolean u=take("unsigned"), signed=!u && (take("signed") || take("__signed__"));
         int width;
-        if (take("_BitInt")) {
+        if (native128 && take("__int128")) width=128;
+        else if (take("_BitInt")) {
             require("(");
             try { width=Integer.parseInt(next()); }
             catch (NumberFormatException ex) { throw error("expected constant bit width"); }
@@ -102,24 +159,123 @@ public final class Ncc {
         return new Type(width,u);
     }
 
+    private Function typeofFunction() {
+        require("typeof"); require("(");
+        Function fn=functions.get(name()); require(")");
+        if (fn==null) throw error("unknown function in typeof");
+        return fn;
+    }
+    private void typeAssertion() {
+        require("(");
+        do {
+            require("__builtin_types_compatible_p"); require("(");
+            Function a=typeofFunction(); require(","); Function b=typeofFunction(); require(")");
+            if (!a.result.equals(b.result) || !a.params.stream().map(Variable::type).toList()
+                    .equals(b.params.stream().map(Variable::type).toList()))
+                throw error("incompatible functions "+a.name+" and "+b.name);
+        } while (take("&&"));
+        if (take(",")) {
+            require("\"");
+            while (!take("\"")) next();
+        }
+        require(")"); require(";");
+    }
+
     // Collect all signatures before parsing bodies to allow mutual recursion.
     private String compile() {
         while (!peek().equals("<end>")) {
             if (take(";")) continue;
+            if (object && take("_Static_assert")) { typeAssertion(); continue; }
+            if (native128 && take("typedef")) { typedef(); continue; }
+            if (native128 && take("enum")) {
+                if (!peek().equals("{")) name();
+                require("{");
+                BigInteger value=BigInteger.ZERO;
+                while (!take("}")) {
+                    String id=name();
+                    if (take("=")) {
+                        boolean negative=take("-");
+                        Expr literal=literal(next());
+                        value=(BigInteger)literal.data;
+                        if (negative) value=value.negate();
+                    }
+                    if (enumerators.put(id,value)!=null) throw error("duplicate enumerator");
+                    value=value.add(ONE);
+                    if (!take(",")) { require("}"); break; }
+                }
+                require(";"); continue;
+            }
+            if (object && (peek().equals("struct") || peek().equals("union"))
+                    && pos+2<tokens.size() && tokens.get(pos+2).text.equals(";")) {
+                next(); name(); require(";"); continue;
+            }
+            // Standalone record declarations reserve no storage. References
+            // to these types are rejected until aggregate lowering is available.
+            if (object && (peek().equals("struct") || peek().equals("union"))
+                    && pos+2<tokens.size() && tokens.get(pos+2).text.equals("{")) {
+                next(); name(); require("{");
+                int nesting=1;
+                while (nesting!=0) {
+                    String tok=next();
+                    if (tok.equals("{")) nesting++;
+                    else if (tok.equals("}")) nesting--;
+                }
+                while (take("__attribute__")) balanced("(",")");
+                require(";"); continue;
+            }
+            boolean local=false, external=false;
+            if (object) {
+                while (true) {
+                    if (take("static")) local=true;
+                    else if (take("extern")) external=true;
+                    else if (take("inline") || take("__inline__")) continue;
+                    else if (take("__attribute__")) {
+                        require("("); require("(");
+                        do {
+                            if (!Set.of("__gnu_inline__","__unused__","__always_inline__","__no_instrument_function__","__cold__","__noreturn__","__pure__","__warn_unused_result__","__const__").contains(peek()))
+                                throw error("unsupported attribute");
+                            next();
+                        } while (take(","));
+                        require(")"); require(")");
+                    } else break;
+                }
+            }
             Type result=type();
             String id=name();
+            if (external && local) throw error("incompatible storage classes for "+id);
+            if (external && take(";")) {
+                Type old=externalData.putIfAbsent(id,result);
+                if (functions.containsKey(id) || result.bits==0 || (old!=null && !old.equals(result)))
+                    throw error("invalid external declaration "+id);
+                continue;
+            }
+            if (externalData.containsKey(id)) throw error("conflicting declaration "+id);
+            if (local) internal.add(id);
             require("(");
             List<Variable> params=new ArrayList<>();
             if (!take(")")) {
-                if (!take("void")) do {
+                if (!(peek().equals("void") && tokens.get(pos+1).text.equals(")") && take("void"))) do {
                     Type t=type();
                     if (t.bits==0) throw error("void parameter");
-                    params.add(new Variable(name(),t,params.size()));
+                    String param=object && (peek().equals(",") || peek().equals(")")) ? "$"+params.size() : name();
+                    params.add(new Variable(param,t,params.size()));
                 } while (take(","));
                 require(")");
             }
-            if (functions.putIfAbsent(id,new Function(id,result,params,pos))!=null)
-                throw error("duplicate function "+id);
+            while (object && take("__attribute__")) {
+                require("("); require("("); require("__noreturn__"); require(")"); require(")");
+            }
+            boolean declaration=object && take(";");
+            if (!declaration && params.stream().anyMatch(v->v.name.startsWith("$")))
+                throw error("function definitions require parameter names");
+            Function fn=new Function(id,result,params,declaration ? -1 : pos);
+            Function old=functions.get(id);
+            if (old!=null && (!old.result.equals(result) ||
+                    !old.params.stream().map(Variable::type).toList().equals(params.stream().map(Variable::type).toList())))
+                throw error("conflicting declaration "+id);
+            if (declaration) { functions.putIfAbsent(id,fn); continue; }
+            if (old!=null && old.start>=0) throw error("duplicate function "+id);
+            functions.put(id,fn);
             require("{");
             int depth=1;
             while (depth>0) {
@@ -128,10 +284,17 @@ public final class Ncc {
                 if (t.equals("}")) depth--;
             }
         }
-        if (!functions.containsKey("main") || !functions.get("main").params.isEmpty())
+        if (!object && (!functions.containsKey("main") || !functions.get("main").params.isEmpty()))
             throw error("define main with no arguments");
         List<Body> program=new ArrayList<>();
-        for (Function fn:functions.values()) {
+        for (Function fn:functions.values())
+            if (fn.start>=0 && !internal.contains(fn.name)) pending.add(fn);
+        Set<String> lowered=new HashSet<>();
+        while (!pending.isEmpty()) {
+            Function fn=pending.remove();
+            if (!lowered.add(fn.name)) continue;
+            if (fn.start<0) throw error("undefined static function "+fn.name);
+            checkSignature(fn);
             current=fn;
             pos=fn.start;
             slots=fn.params.size();
@@ -142,9 +305,13 @@ public final class Ncc {
             program.add(new Body(fn,slots,body));
             scopes.pop();
         }
-        return new NccBackend(bits,native128).generate(program);
+        return new NccBackend(bits,native128).generate(program,object ? functions : null,internal);
     }
 
+    private void checkSignature(Function fn) {
+        if (fn.result.bits<0 || fn.params.stream().anyMatch(v->v.type.bits<0))
+            throw error("aggregate ABI not implemented for "+fn.name);
+    }
     private void define(Variable v) {
         if (scopes.peek().putIfAbsent(v.name,v)!=null) throw error("duplicate variable "+v.name);
     }
@@ -194,7 +361,7 @@ public final class Ncc {
             if (loops==0) throw error("outside a loop");
             String op=next(); require(";"); return new Stmt(op,null);
         }
-        if (TYPES.contains(peek())) {
+        if (startsType()) {
             Type t=type();
             if (t.bits==0) throw error("void variable");
             List<Stmt> code=new ArrayList<>();
@@ -283,7 +450,7 @@ public final class Ncc {
     }
     private Expr unary() {
         if (native128 && take("sizeof")) {
-            require("("); Type t=TYPES.contains(peek()) ? type() : expression(0).type; require(")");
+            require("("); Type t=startsType() ? type() : expression(0).type; require(")");
             return constant(BigInteger.valueOf((t.bits+7)/8),new Type(128,true));
         }
         if (native128 && take("*")) {
@@ -309,7 +476,7 @@ public final class Ncc {
         }
         Expr e;
         if (take("(")) {
-            if (TYPES.contains(peek())) {
+            if (startsType()) {
                 Type t=type(); require(")");
                 if (t.bits==0) throw error("void cast unsupported");
                 return cast(unary(),t);
@@ -320,6 +487,8 @@ public final class Ncc {
             String id=name();
             if (take("(")) {
                 Function fn=functions.get(id);
+                if (fn!=null) checkSignature(fn);
+                if (fn!=null && internal.contains(id)) pending.add(fn);
                 if (fn==null || scopes.stream().anyMatch(scope->scope.containsKey(id))) throw error("unknown function "+id);
                 List<Expr> args=new ArrayList<>();
                 if (!take(")")) {
@@ -332,6 +501,8 @@ public final class Ncc {
             } else {
                 Variable var=null;
                 for (Map<String,Variable> scope:scopes) if ((var=scope.get(id))!=null) break;
+                if (var==null && enumerators.containsKey(id)) return constant(enumerators.get(id),integer);
+                if (var==null && externalData.containsKey(id)) throw error("external data access unsupported for "+id);
                 if (var==null) throw error("undeclared variable "+id);
                 e=new Expr("load",var.type,var);
             }
