@@ -1,5 +1,7 @@
 # nBit Emulator and ncc
 
+See the [experimental native128 platform](native128/README.md) for high-address boot, supervisor and MMU tests, and a standalone Linux math source test.
+
 Java 17+ emulator and integer C compiler for macOS, Windows and Linux. Build from the repository root with `sh build.sh` to create `nbit.jar`. No third-party dependencies are required.
 
 ## Compile C with ncc

@@ -24,6 +24,7 @@ public class Tests {
     public static void main(String[] args) throws Exception {
         AluTests.run();
         MemoryTests.run();
+        BoardTests.run();
         NccTests.run();
         String source = Files.readString(Path.of("examples/multiplicationtest.vasm"));
         EngineTests.run(source);

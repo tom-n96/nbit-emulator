@@ -13,10 +13,10 @@ final class NccBackend {
     private int serial;
     private String exit, endLoop, nextLoop;
 
-    NccBackend(int bits) {
+    NccBackend(int bits,boolean native128) {
         this.bits=bits;
         bytes=bits/8;
-        ptr=bits>=32 ? ".d" : ".m";
+        ptr=!native128 && bits>=32 ? ".d" : ".m";
     }
     private String label() { return "L_"+serial++; }
     private void mark(String s) { out.append(s).append(":\n"); }
@@ -115,9 +115,26 @@ final class NccBackend {
         mark(yes); emit("mov.b #1,r4"); mark(done);
     }
 
+    private String access(Ncc.Type t) {
+        return "mov."+switch(t.bits()) {
+            case 8 -> "b"; case 16 -> "w"; case 32 -> "d"; case 64 -> "q"; case 128 -> "m";
+            default -> throw new IllegalArgumentException("Invalid memory size");
+        };
+    }
+
     private void expr(Ncc.Expr e) {
         String op=e.op();
         switch (op) {
+            case "address" -> {
+                Ncc.Variable v=(Ncc.Variable)e.data();
+                emit("mov r15,r4","add #"+(bytes*v.slot()+bytes-(v.type().bits()+7)/8)+",r4");
+            }
+            case "deref" -> {
+                expr(e.child(0)); emit(access(e.type())+" @r4,r4"); normalize(e.type());
+            }
+            case "put" -> {
+                expr(e.child(0)); emit("push r4"); expr(e.child(1)); emit("pop r5",access(e.type())+" r4,0(r5)");
+            }
             case "constant" -> emit("mov #"+e.data()+",r4");
             case "load" -> emit("mov "+slot((Ncc.Variable)e.data())+",r4");
             case "store" -> {

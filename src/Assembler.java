@@ -17,15 +17,22 @@ public final class Assembler {
         Map.entry("RLC","ADDC %,%"), Map.entry("SBC","SUBC #0,%"), Map.entry("SETC","BIS #1,R1"),
         Map.entry("SETN","BIS #4,R1"), Map.entry("SETZ","BIS #2,R1"), Map.entry("TST","CMP #0,%"));
     static final Pattern LABEL = Pattern.compile("^([a-zA-Z_]\\w*):\\s*");
-    final Map<String,Integer> labels = new HashMap<>();
+    final Map<String,BigInteger> labels = new HashMap<>();
     final ByteArrayOutputStream out = new ByteArrayOutputStream();
     final int width;
     boolean resolving;
+    BigInteger origin;
 
     private Assembler(int bits) { width = Cpu.bytes(bits); }
 
     public static byte[] assemble(String source, int bits) {
+        return assemble(source,bits,BigInteger.valueOf(Cpu.BASE));
+    }
+
+    public static byte[] assemble(String source,int bits,BigInteger origin) {
+        if (origin.signum()<0 || origin.bitLength()>bits) throw new IllegalArgumentException("Invalid origin");
         Assembler asm = new Assembler(bits);
+        asm.origin=origin;
         String[] lines = source.replace("\ufeff","").split("\\R");
         asm.pass(lines);
         asm.resolving = true;
@@ -47,12 +54,12 @@ public final class Assembler {
                     String next = s;
                     for (int j = i+1; next.isEmpty() && j < lines.length; j++)
                         next = lines[j].split(";", -1)[0].strip();
-                    int base = next.toUpperCase(Locale.ROOT).matches("DB\\s+.*") ? 10000 : Cpu.BASE;
-                    if (!resolving && labels.put(name, base + out.size()) != null)
+                    BigInteger base = next.toUpperCase(Locale.ROOT).matches("DB\\s+.*") ? BigInteger.valueOf(10000) : origin;
+                    if (!resolving && labels.put(name, base.add(BigInteger.valueOf(out.size()))) != null)
                         throw new IllegalArgumentException("Duplicate label " + name);
                 }
                 if (!s.isEmpty()) line(s);
-                if (width==2 && out.size()>65536-Cpu.BASE) throw new IllegalArgumentException("Image exceeds address space");
+                if (origin.add(BigInteger.valueOf(out.size()-1)).bitLength()>width*8) throw new IllegalArgumentException("Image exceeds address space");
             } catch (RuntimeException e) {
                 throw new IllegalArgumentException("Line " + (i+1) + " — " + e.getMessage(), e);
             }
@@ -61,7 +68,7 @@ public final class Assembler {
     }
 
     BigInteger number(String s) {
-        if (labels.containsKey(s)) return BigInteger.valueOf(labels.get(s));
+        if (labels.containsKey(s)) return labels.get(s);
         if (s.startsWith("0X")) return new BigInteger(s.substring(2),16);
         if (s.matches("[0-9A-F]+H")) return new BigInteger(s.substring(0,s.length()-1),16);
         if (s.matches("[01]+B")) return new BigInteger(s.substring(0,s.length()-1),2);
@@ -95,6 +102,7 @@ public final class Assembler {
             default -> throw new IllegalArgumentException("Unknown size");
         };
         if (op.length > 2 || size > width) throw new IllegalArgumentException("Invalid size");
+        if (Board128.assemble(name,args,out)) return;
         if (name.equals("STOP") && args.isEmpty()) { word(Cpu.STOP); return; }
         int condition = JUMP.indexOf(switch (name) {
             case "JNE" -> "JNZ";
@@ -105,7 +113,7 @@ public final class Assembler {
         });
         if (condition >= 0) {
             if (args.startsWith("(") && args.endsWith(")")) args = args.substring(1,args.length()-1);
-            int delta = resolving ? Math.subtractExact(number(args).intValueExact(), Cpu.BASE + out.size() + 2) : 0;
+            int delta = resolving ? number(args).subtract(origin).subtract(BigInteger.valueOf(out.size()+2L)).intValueExact() : 0;
             if (delta < -511 || delta > 511) throw new IllegalArgumentException("Jump out of range");
             word(0x2000 | condition << 10 | (delta < 0 ? 512 : 0) | Math.abs(delta));
             return;
@@ -172,7 +180,7 @@ public final class Assembler {
         if (arg.extra == null) return;
         int length=arg.mode==1 ? (arg.wide ? width : 2) : size;
         BigInteger value=arg.extra;
-        if (arg.relative) value=value.subtract(BigInteger.valueOf((long)Cpu.BASE+out.size()+length));
+        if (arg.relative) value=value.subtract(origin.add(BigInteger.valueOf((long)out.size()+length)));
         byte[] bytes=value.toByteArray();
         for (int i=length; i>0; i--)
             out.write(i<=bytes.length ? bytes[bytes.length-i] : value.signum()<0 ? 255 : 0);

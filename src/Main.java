@@ -21,6 +21,7 @@ public class Main {
             return;
         }
         try {
+            if (args[0].equals("boot128")) { Boot128.run(args); return; }
             if (args[0].equals("ncc")) { NccCommand.run(args); return; }
             if (args[0].equals("benchmark")) { Benchmark.main(args); return; }
             int addressBits=0, busBits=64;

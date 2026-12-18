@@ -82,11 +82,11 @@ final class PagedMemory {
         return cached=pages[i];
     }
 
-    void image(byte[] data, int base) {
-        if (data.length==0 || BigInteger.valueOf((long)base+data.length-1).bitLength()>agu.bits)
+    void image(byte[] data, BigInteger base) {
+        if (data.length==0 || base.add(BigInteger.valueOf(data.length-1)).bitLength()>agu.bits)
             throw new IllegalArgumentException("Empty image or image exceeds address space");
         Arrays.fill(cursor,0);
-        cursor[0]=base;
+        for (int i=0;i<cursor.length;i++) cursor[i]=base.shiftRight(i*64).longValue();
         for (int pos=0; pos<data.length;) {
             int offset=(int)cursor[0]&MASK;
             int n=Math.min(data.length-pos,PAGE-offset);

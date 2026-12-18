@@ -1,0 +1,1 @@
+/* ncc collects signatures directly from function definitions. */

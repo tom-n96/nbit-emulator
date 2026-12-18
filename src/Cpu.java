@@ -13,6 +13,7 @@ public final class Cpu {
     final int width;
     long cycles;
     boolean halted;
+    Board128 board;
 
     static int bytes(int bits) {
         if (bits < 16 || bits > 65528 || bits % 8 != 0)
@@ -33,6 +34,10 @@ public final class Cpu {
     }
 
     public Cpu(int bits, byte[] image, Engine engine, boolean lookahead, int addressBits, int busBits) {
+        this(bits,image,engine,lookahead,addressBits,busBits,BigInteger.valueOf(BASE));
+    }
+
+    Cpu(int bits,byte[] image,Engine engine,boolean lookahead,int addressBits,int busBits,BigInteger origin) {
         width = bytes(bits);
         agu = new AddressUnit(bits,addressBits);
         memory = new PagedMemory(agu,busBits);
@@ -42,9 +47,9 @@ public final class Cpu {
         destination = new Operand(alu.limbs);
         result = new long[alu.limbs];
         offset = new long[alu.limbs];
-        memory.image(image,BASE);
+        memory.image(image,origin);
         r[0][0] = 40000;
-        r[2][0] = BASE;
+        for (int i=0;i<agu.limbs;i++) r[2][i]=origin.shiftRight(i*64).longValue();
     }
 
     public int allocatedPages() { return memory.count(); }
@@ -68,7 +73,17 @@ public final class Cpu {
         return (byte)(a[i/8] >>> ((i%8)*8));
     }
 
-    private int fetch() { return memory.fetch(r[2]); }
+    int fetch() {
+        if (board==null) return memory.fetch(r[2]);
+        int word=board.fetch(r[2]);
+        agu.advance(r[2],2);
+        return word;
+    }
+
+    private void transfer(long[] address,int size,long[] data,boolean write) {
+        if (board==null) memory.transfer(address,size,data,write);
+        else board.transfer(address,size,data,write);
+    }
 
     private static final class Operand {
         int reg, size;
@@ -80,7 +95,7 @@ public final class Cpu {
         }
     }
 
-    private void decode(Operand target, int reg, int mode, int size, boolean wide) {
+    private void decode(Operand target, int reg, int mode, int size, boolean wide,boolean read) {
         target.reg = reg;
         target.size = size;
         target.indirect = mode != 0;
@@ -90,7 +105,8 @@ public final class Cpu {
         }
         int delta = 0;
         if (wide) {
-            memory.transfer(r[2],width,offset,false);
+            if (board==null) transfer(r[2],width,offset,false);
+            else board.extension(r[2],offset);
             agu.advance(r[2],width);
         } else if (mode==1) {
             delta=fetch();
@@ -99,7 +115,7 @@ public final class Cpu {
         agu.copy(r[reg],target.address);
         if (wide) agu.add(target.address,offset);
         else if (delta!=0) agu.advance(target.address,delta);
-        memory.transfer(target.address,size,target.value,false);
+        if (read) transfer(target.address,size,target.value,false);
         if (mode==3 && reg!=3) {
             agu.normalize(r[reg]);
             agu.advance(r[reg],size);
@@ -107,7 +123,7 @@ public final class Cpu {
     }
 
     private void write(Operand dst, long[] value) {
-        if (dst.indirect) memory.transfer(dst.address,dst.size,value,true);
+        if (dst.indirect) transfer(dst.address,dst.size,value,true);
         else if (dst.reg != 3) {
             System.arraycopy(value,0,r[dst.reg],0,alu.limbs);
             if (dst.reg==0 || dst.reg==2) agu.normalize(r[dst.reg]);
@@ -133,8 +149,14 @@ public final class Cpu {
 
     public void step() {
         if (halted) return;
+        if (board!=null) board.step();
+        else execute();
+    }
+
+    void execute() {
         int word = fetch();
         cycles++;
+        if (board!=null && board.instruction(word)) return;
         if (word == STOP) { halted = true; return; }
         if ((word >>> 13) == 1) { jump(word); return; }
         int extensions = 0;
@@ -154,17 +176,17 @@ public final class Cpu {
         // Register-only instructions omit the length word. The ALU always runs full width.
         int size = (word & 64) != 0 ? 1 : (mode | destMode) == 0 ? width : fetch();
         if (size < 1 || size > width) throw new IllegalArgumentException("Invalid operand size before PC " + register(2));
-        decode(source,single ? word & 15 : word >> 8 & 15,mode,size,(extensions&1)!=0);
+        decode(source,single ? word & 15 : word >> 8 & 15,mode,size,(extensions&1)!=0,true);
         if (single) unary(word >> 7 & 7,source);
         else {
-            decode(destination,word & 15,destMode,size,(extensions&2)!=0);
+            decode(destination,word & 15,destMode,size,(extensions&2)!=0,(word>>>12)!=4);
             binary(word >>> 12,source.value,destination);
         }
     }
 
     private void push(long[] value) {
         agu.advance(r[0],-width);
-        memory.transfer(r[0],width,value,true);
+        transfer(r[0],width,value,true);
     }
 
     private void unary(int op, Operand dst) {
@@ -192,7 +214,7 @@ public final class Cpu {
             case 5 -> { push(r[2]); agu.copy(a,r[2]); return; }
             case 6 -> {
                 for (int reg=1; reg<=2; reg++) {
-                    memory.transfer(r[0],width,r[reg],false);
+                    transfer(r[0],width,r[reg],false);
                     if (reg==2) agu.normalize(r[reg]);
                     agu.advance(r[0],width);
                 }

@@ -1,0 +1,21 @@
+mov #handler,r4
+mtsr vbr,r4
+mov #20,r4
+mtsr timecmp,r4
+mov #2,r4
+mtsr status,r4
+wfi
+syscall
+halt
+handler:
+mfsr cause,r5
+cmp #6,r5
+jnz service
+mov.b #84,&0x10000000
+clr r6
+mtsr timecmp,r6
+iret
+service:
+mov.b #83,&0x10000000
+mov.b #10,&0x10000000
+iret

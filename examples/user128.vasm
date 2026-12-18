@@ -1,0 +1,52 @@
+; Map the first boot page as user RX at its original address.
+; Root index 0x08, then twelve zero indices, then 1 and 0.
+mov #0x10000000000001000,r8
+mtsr ptbr,r8
+mov #0x10000000000002001,r9
+mov r9,128(r8)
+mov #12,r10
+tables:
+add #4096,r8
+add #4096,r9
+mov r9,0(r8)
+dec r10
+jnz tables
+add #4096,r8
+add #4096,r9
+mov r9,16(r8)
+add #4096,r8
+mov #0x8000000000000000000000000010001b,0(r8)
+mov #handler,r4
+mtsr vbr,r4
+mov #0x20000000000000000,r4
+mtsr ksp,r4
+mov #5,r4
+mtsr status,r4
+
+; User code tries to modify the RX page.
+mov #0x80000000000000000000000000100000,r10
+mov #42,r9
+mov r9,0(r10)
+resume:
+syscall
+halt
+
+; Physical supervisor vector, MMU and interrupts disabled.
+handler:
+mfsr cause,r5
+cmp #2,r5
+jnz service
+mfsr badaddr,r6
+mov.b #80,&0x10000000
+mov #resume,r7
+mtsr epc,r7
+iret
+service:
+cmp #5,r5
+jnz fail
+mov.b #83,&0x10000000
+mov.b #10,&0x10000000
+halt
+fail:
+mov.b #33,&0x10000000
+halt

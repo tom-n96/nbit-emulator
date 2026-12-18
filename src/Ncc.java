@@ -6,7 +6,15 @@ import static java.math.BigInteger.ONE;
 /** Freestanding integer C frontend. The typed expression and statement records
  * are the intermediate representation consumed by NccBackend. */
 public final class Ncc {
-    record Type(int bits, boolean unsigned) {}
+    record Type(int bits, boolean unsigned, Type target) {
+        Type(int bits,boolean unsigned) { this(bits,unsigned,null); }
+    }
+    private boolean native128;
+    public static String compile128(String source) {
+        Ncc c=new Ncc(source,128);
+        c.native128=true;
+        return c.compile();
+    }
     record Token(String text, int line) {}
     record Variable(String name, Type type, int slot) {}
     record Expr(String op, Type type, Object data, List<Expr> args) {
@@ -69,6 +77,11 @@ public final class Ncc {
         return next();
     }
     private Type type() {
+        Type t=scalar();
+        while (native128 && take("*")) t=new Type(128,true,t);
+        return t;
+    }
+    private Type scalar() {
         if (take("void")) return new Type(0,false);
         if (take("nint")) return new Type(bits,false);
         if (take("nuint")) return new Type(bits,true);
@@ -82,7 +95,7 @@ public final class Ncc {
             if (width<(u?1:2)) throw error("invalid _BitInt width");
         } else if (take("char")) width=8;
         else if (take("short")) { take("int"); width=16; }
-        else if (take("long")) { take("long"); take("int"); width=64; }
+        else if (take("long")) { take("long"); take("int"); width=native128 ? 128 : 64; }
         else if (take("int") || u || signed) width=integer.bits;
         else throw error("expected integer type");
         if (width>bits) throw error("type is wider than the CPU");
@@ -92,6 +105,7 @@ public final class Ncc {
     // Collect all signatures before parsing bodies to allow mutual recursion.
     private String compile() {
         while (!peek().equals("<end>")) {
+            if (take(";")) continue;
             Type result=type();
             String id=name();
             require("(");
@@ -128,7 +142,7 @@ public final class Ncc {
             program.add(new Body(fn,slots,body));
             scopes.pop();
         }
-        return new NccBackend(bits).generate(program);
+        return new NccBackend(bits,native128).generate(program);
     }
 
     private void define(Variable v) {
@@ -215,10 +229,10 @@ public final class Ncc {
         BigInteger n;
         try { n=new BigInteger(radix==16 || radix==2 ? digits.substring(2) : digits,radix); }
         catch (NumberFormatException ex) { throw error("invalid literal "+token); }
-        int size=suffix.contains("l") ? 64 : integer.bits;
+        int size=suffix.contains("l") ? (native128 ? 128 : 64) : integer.bits;
         boolean u=suffix.contains("u");
         if (!u && radix!=10 && n.bitLength()==size) u=true;
-        if (n.bitLength()>(u ? size : size-1)) size=Math.min(64,bits);
+        if (n.bitLength()>(u ? size : size-1)) size=native128 ? 128 : Math.min(64,bits);
         if (!u && radix!=10 && n.bitLength()==size) u=true;
         if (n.bitLength()>(u ? size : size-1)) size=bits;
         if (n.bitLength()>bits || size>bits) throw error("literal exceeds CPU width");
@@ -234,6 +248,10 @@ public final class Ncc {
             String op=next();
             Expr right=expression(level==0 ? 0 : level+1);
             if (level==0) {
+                if (left.op.equals("deref") && op.equals("=")) {
+                    left=new Expr("put",left.type,null,left.child(0),cast(right,left.type));
+                    continue;
+                }
                 if (!left.op.equals("load")) throw error("assignment requires a variable");
                 if (!op.equals("=")) right=binary(op.substring(0,op.length()-1),left,right);
                 left=new Expr("store",left.type,left.data,cast(right,left.type));
@@ -243,6 +261,14 @@ public final class Ncc {
 
     private Expr binary(String op,Expr a,Expr b) {
         Type x=promote(value(a).type), y=promote(value(b).type);
+        if (x.target!=null && (op.equals("+") || op.equals("-"))) {
+            if (y.target!=null || x.target.bits==0 || x.target.bits%8!=0) throw error("invalid pointer arithmetic");
+            Type word=new Type(128,true);
+            Expr scaled=new Expr("*",word,null,cast(b,word),constant(BigInteger.valueOf(x.target.bits/8),word));
+            return new Expr(op,x,null,a,scaled);
+        }
+        if ((x.target!=null || y.target!=null) && !Set.of("==","!=","<",">","<=",">=","&&","||").contains(op))
+            throw error("unsupported pointer operation");
         if (op.equals("&&") || op.equals("||")) return new Expr(op,integer,null,a,b);
         if (op.equals("<<") || op.equals(">>")) return new Expr(op,x,null,cast(a,x),cast(b,y));
         Type common=x.bits==y.bits ? new Type(x.bits,x.unsigned||y.unsigned) : x.bits>y.bits ? x : y;
@@ -251,10 +277,26 @@ public final class Ncc {
     }
 
     private Expr change(Expr e,String op,boolean post) {
+        if (e.type.target!=null) throw error("use pointer += 1");
         if (!e.op.equals("load")) throw error("increment requires a variable");
         return new Expr(post ? "post" : "pre",e.type,e.data,e,constant(op.equals("++") ? ONE : ONE.negate(),e.type));
     }
     private Expr unary() {
+        if (native128 && take("sizeof")) {
+            require("("); Type t=TYPES.contains(peek()) ? type() : expression(0).type; require(")");
+            return constant(BigInteger.valueOf((t.bits+7)/8),new Type(128,true));
+        }
+        if (native128 && take("*")) {
+            Expr ptr=unary();
+            Type t=ptr.type.target;
+            if (t==null || !Set.of(8,16,32,64,128).contains(t.bits)) throw error("unsupported dereference");
+            return new Expr("deref",t,null,ptr);
+        }
+        if (native128 && take("&")) {
+            Expr var=unary();
+            if (!var.op.equals("load")) throw error("expected addressable local");
+            return new Expr("address",new Type(128,true,var.type),var.data);
+        }
         if (peek().equals("++") || peek().equals("--")) {
             String op=next(); return change(unary(),op,false);
         }
