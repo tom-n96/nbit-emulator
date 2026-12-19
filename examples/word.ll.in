@@ -1,0 +1,15 @@
+; @BITS@ is substituted before LLVM parses and verifies the module.
+define i@BITS@ @read_back(ptr %addr) {
+  %value = load i@BITS@, ptr %addr, align 1
+  ret i@BITS@ %value
+}
+
+define i@BITS@ @main() {
+entry:
+  %storage = alloca i@BITS@, i16 2, align 1
+  %p = getelementptr i@BITS@, ptr %storage, i16 1
+  %address = ptrtoint ptr %p to i@BITS@
+  store i@BITS@ %address, ptr %p, align 1
+  %result = call i@BITS@ @read_back(ptr %p)
+  ret i@BITS@ %result
+}

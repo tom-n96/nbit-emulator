@@ -1,0 +1,13 @@
+define i@BITS@ @main() {
+entry:
+  br label %loop
+loop:
+  %n = phi i@BITS@ [ 6, %entry ], [ %prev, %loop ]
+  %acc = phi i@BITS@ [ 1, %entry ], [ %product, %loop ]
+  %product = mul i@BITS@ %acc, %n
+  %prev = sub i@BITS@ %n, 1
+  %again = icmp ugt i@BITS@ %n, 1
+  br i1 %again, label %loop, label %done
+done:
+  ret i@BITS@ %product
+}

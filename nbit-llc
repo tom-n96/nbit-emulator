@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+root=$(cd "$(dirname "$0")" && pwd)
+python=${NBIT_PYTHON:-$root/build/llvm-env/bin/python}
+if ! command -v "$python" >/dev/null 2>&1; then
+    echo "Create build/llvm-env and install llvm/requirements.txt as described in llvm/README.md" >&2
+    exit 1
+fi
+exec "$python" "$root/llvm/backend.py" "$@"
