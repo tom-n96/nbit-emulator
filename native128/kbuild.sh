@@ -51,6 +51,41 @@ fi
 km() { "${MAKE:-make}" "${flags[@]}" "$@"; }
 case "${2:-math}" in
 config) km nbit_defconfig ;;
+early)
+    [[ $NBIT_CC == clang && -x build/nbit-early-link ]] || {
+        echo "Build the Clang frontend and early linker with llvm/build-clang.sh" >&2
+        exit 1
+    }
+    tmp=$(mktemp -d build/early.XXXXXX)
+    # Avoid embedding the local account and host in a portable test image.
+    export KBUILD_BUILD_USER=${KBUILD_BUILD_USER:-nbit}
+    export KBUILD_BUILD_HOST=${KBUILD_BUILD_HOST:-guest}
+    export KBUILD_BUILD_VERSION=${KBUILD_BUILD_VERSION:-1}
+    units=(init/main kernel/fork kernel/cpu init/version arch/nbit/kernel/early arch/nbit/kernel/boot_test)
+    km "${units[@]/%/.i}"
+    ir=()
+    for unit in "${units[@]}"; do
+        file="$tmp/${unit##*/}.ll"
+        build/nbit-clang "$tree/$unit.i" >"$file"
+        ir+=("$file")
+    done
+    build/nbit-early-link "${ir[@]}" >"$tmp/linked.ll"
+    grep -q '^define .*@start_kernel(' "$tmp/linked.ll"
+    "$root/nbit-llc" --native-object --bits 128 "$tmp/linked.ll" -o "$tmp/kernel.vasm"
+    for f in "$tree/arch/nbit/kernel/"{head,irq,boot_entry}.vasm "$tmp/kernel.vasm"; do
+        java -jar nbit.jar obj128 "$f" "$tmp/$(basename "$f").o"
+    done
+    # The trace test resolves kernel-local addresses relative to the first object.
+    nbit-ld -o "$tmp/early.nimg" "$tmp/"{kernel,head,irq,boot_entry}.vasm.o
+    javac --release 17 -cp nbit.jar -d "$tmp" test/EarlyBootTest.java
+    java -cp "nbit.jar:$tmp" EarlyBootTest "$tmp/kernel.vasm.o" "$tmp/early.nimg"
+    java -jar nbit.jar boot128 "$tmp/early.nimg" | tee "$tmp/result"
+    grep -q '^Linux version 6[.]12' "$tmp/result"
+    grep -qx 'nBit: CPU 0 online, stack guard intact, interrupts masked' "$tmp/result"
+    grep -qx 'nBit: early boot test halted in setup_arch' "$tmp/result"
+    grep -qx 'R4 (unsigned) = 1' "$tmp/result"
+    echo "Verified start_kernel through setup_arch in $tmp"
+    ;;
 init/main.ll|kernel/fork.ll)
     [[ $NBIT_CC == clang ]] || { echo "LLVM IR requires NBIT_CC=clang" >&2; exit 1; }
     km "${2%.ll}.i"

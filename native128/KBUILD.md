@@ -1,6 +1,6 @@
 # Linux 6.12 on nBit
 
-This experimental single-core NOMMU configuration uses 128-bit physical addresses and pointers. Linux does not reach start_kernel yet. The default compiler is the project’s Clang 20 frontend and LLVM IR backend. The math and console tests run as standalone guest images. Both init/main.c and kernel/fork.c compile to verified LLVM IR.
+This experimental single-core NOMMU configuration uses 128-bit physical addresses and pointers. The early image executes Linux start_kernel(), prints the kernel version and halts deliberately in the nBit setup_arch() test hook. The default compiler is the project’s Clang 20 frontend and LLVM IR backend. The math and console tests run as standalone guest images. Both init/main.c and kernel/fork.c compile to verified LLVM IR.
 
 ## Reproduce from the repository root
 
@@ -27,6 +27,7 @@ if [ "$(uname)" = Darwin ]; then
 fi
 native128/kbuild.sh "$tree" install
 native128/kbuild.sh "$tree" config
+native128/kbuild.sh "$tree" early
 native128/kbuild.sh "$tree" math
 native128/kbuild.sh "$tree" console
 native128/kbuild.sh "$tree" init/main.ll
@@ -38,13 +39,23 @@ Set MAKE to the absolute GNU make executable if installed under another name. Re
 * **math** builds upstream lib/math/gcd.c and lib/math/int_sqrt.c through Kbuild with the patched Linux headers. A separate translation unit dereferences a stack pointer with bit 127 set. The caller tests small inputs and verifies the square root of the maximum unsigned long is 18446744073709551615. The scripts print the image directories under build/.
 * **console** links the Linux character classification table and checks the UART transcript.
 
+## Early boot image
+
+The `early` target links the path from firmware through the first Linux banner. Kbuild preprocesses Linux 6.12 init/main.c, kernel/fork.c, kernel/cpu.c, init/version.c and the port's early.c and boot_test.c. Clang emits native128 IR for each. The early linker keeps the entry points and uses LLVM to drop code unreachable after the non-returning setup_arch hook. This target does not edit start_kernel or require the full vmlinux link.
+
+The boot task has just enough state to reference the initial stack. Firmware supplies a high address and enters start_kernel. Linux writes STACK_END_MAGIC, disables interrupts, initializes CPU 0 and issues its own pr_notice for linux_banner. The early UART adapter handles only a single %s with an optional kernel log level. The two subsequent nBit messages come from the architecture test. Full printk, the normal init_task resources, initcall processing, memory initialization, scheduling and userspace are outside this image.
+
+The script prints the directory containing early.nimg, linked.ll, kernel.vasm and the UART transcript. Run the generated image again with `java -jar nbit.jar boot128 path/to/early.nimg`. The packaged demo has early.nimg at its root. By default the early build uses nbit@guest for the compile identity. Override KBUILD_BUILD_USER and KBUILD_BUILD_HOST to customize it.
+
+EarlyBootTest resolves the program counters from the kernel object and checks that the banner appears between entry to start_kernel and setup_arch. It also reads the four CPU masks and stack guard from guest memory. The guest independently checks those values, the CPU count and interrupt state. R4 is 1 on success, 2 for an unsupported format, 3 for a stack or IRQ failure, 4 for a CPU state failure and 5 for an unexpected exception.
+
 ## Full kernel build
 
 ```sh
 native128/kbuild.sh "$tree" vmlinux
 ```
 
-The Clang build currently stops during lowering of init/main.o at the kernel-specific placement of `__setup_str_set_reset_devices`. The backend rejects unsupported placements. It does not automatically fall back to NCC. The previously tested NCC path is available explicitly for comparison.
+The Clang build currently stops during lowering of init/main.o at the kernel-specific placement of `__setup_set_reset_devices`. The backend rejects unsupported placements. It does not automatically fall back to NCC. The previously tested NCC path is available explicitly for comparison.
 
 ## Remaining work
 

@@ -1,6 +1,6 @@
 # Experimental nBit native128 target
 
-This is a single-core platform and an early compiler ABI for work on a Linux port. There is no bootable Linux image. The default emulator and editor still use the legacy ABI. Run these commands from the repository root after building with JDK 17 or later.
+This is a single-core platform and an early compiler ABI for work on a Linux port. The [early Linux image](KBUILD.md#early-boot-image) reaches setup_arch and halts before memory initialization. The default emulator and editor still use the legacy ABI. Run these commands from the repository root after building with JDK 17 or later.
 
 ```sh
 sh build.sh

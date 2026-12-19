@@ -422,3 +422,30 @@ diff --git a/include/linux/u64_stats_sync.h b/include/linux/u64_stats_sync.h
  	seqcount_t	seq;
  #endif
  };
+diff --git a/init/Makefile b/init/Makefile
+--- a/init/Makefile
++++ b/init/Makefile
+@@ -45,7 +45,7 @@
+ 
+ clean-files += utsversion-tmp.h
+ 
+-$(obj)/version.o: $(obj)/utsversion-tmp.h
++$(obj)/version.o $(obj)/version.i: $(obj)/utsversion-tmp.h
+ CFLAGS_version.o := -include $(obj)/utsversion-tmp.h
+ 
+ #
+diff --git a/include/asm-generic/bitops.h b/include/asm-generic/bitops.h
+--- a/include/asm-generic/bitops.h
++++ b/include/asm-generic/bitops.h
+@@ -30,7 +30,11 @@
+ #include <asm-generic/bitops/hweight.h>
+ #include <asm-generic/bitops/lock.h>
+ 
++#ifdef __nbit__
++#include <asm/nbit-bitops.h>
++#else
+ #include <asm-generic/bitops/atomic.h>
++#endif
+ #include <asm-generic/bitops/non-atomic.h>
+ #include <asm-generic/bitops/le.h>
+ #include <asm-generic/bitops/ext2-atomic.h>

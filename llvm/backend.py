@@ -97,6 +97,8 @@ class Backend:
 
     def memory(self, ty):
         n = self.width(ty)
+        if self.native and n == 1:
+            return "b"
         if n == self.bits:
             return "m"
         check(n in (8, 16, 32, 64), f"unsupported memory width {n}")
@@ -105,6 +107,10 @@ class Backend:
     def instruction(self, block, i):
         op, a = i.opcode, list(i.operands)
         if op == "phi":
+            return
+        if self.native and op == "unreachable":
+            # Fail closed if a noreturn function unexpectedly comes back.
+            self.emit(["clr r4", "halt"])
             return
         if op == "ret":
             if a:
@@ -152,7 +158,13 @@ class Backend:
                 return
             check(a[-1] in self.functions and len(a) <= 5, f"unsupported call {i}")
             signature = self.definitions[a[-1]].global_value_type
-            check([v.type for v in a[:-1]] == list(signature.get_function_parameters())
+            fixed = list(signature.get_function_parameters())
+            actual = [v.type for v in a[:-1]]
+            if self.native and signature.is_function_vararg:
+                # All supported scalar parameters occupy one register each.
+                check(len(actual) >= len(fixed), f"missing fixed arguments: {i}")
+                actual = actual[:len(fixed)]
+            check(actual == fixed
                   and i.type == signature.get_function_return(), f"incompatible call {i}")
             for reg, arg in enumerate(a[:-1], 4):
                 self.load(arg, reg)
@@ -237,19 +249,27 @@ class Backend:
         if g.is_declaration:
             return
         line = str(g)
+        # Flat early images retain init data for their entire lifetime.
+        line = re.sub(r', section "\.(?:init\.(?:rodata|data)|data\.\.ro_after_init)"(?=,|$)', '', line)
         check(" section " not in line and "thread_local" not in line and "addrspace(" not in line,
               f"unsupported data placement @{g.name}")
-        self.emit([".align16"])
+        self.emit([".align32" if ", align 32" in line else ".align16"])
         if g.linkage.name == "external":
             self.emit([".global " + symbol(g.name)])
         self.emit([symbol(g.name) + ":"])
         m = re.search(r' (?:constant|global) (.+?)(?:, align (\d+))?$', line)
-        check(m and int(m[2] or 1) <= 16, f"unsupported global @{g.name}")
+        check(m and int(m[2] or 1) <= 32, f"unsupported global @{g.name}")
         data = m[1]
         string = re.fullmatch(r'\[(\d+) x i8\] c"(.*)"', data)
         pointers = re.fullmatch(r'\[(\d+) x ptr\] \[(.*)\]', data)
         scalar = re.fullmatch(r'(ptr|i8|i16|i32|i64|i128) (null|-?\d+)', data)
-        if string:
+        if data.endswith(" zeroinitializer"):
+            size = self.target_data.get_abi_size(g.global_value_type)
+            check(0 < size <= 1 << 24, f"unsupported zero fill @{g.name}")
+            self.emit([f".zero {size}"])
+        elif data in ("i1 false", "i1 true"):
+            self.emit([".scalar 8 " + ("1" if data == "i1 true" else "0")])
+        elif string:
             tokens = re.findall(r'\\[0-9A-Fa-f]{2}|\\\\|[^\\]', string[2])
             check(''.join(tokens) == string[2] and len(tokens) == int(string[1]), "invalid byte array")
             for t in tokens:
@@ -291,6 +311,7 @@ class Backend:
                 passes.add_simplify_cfg_pass()
                 passes.run(module, llvm.create_pass_builder(None, llvm.create_pipeline_tuning_options()))
                 module.verify()
+            self.target_data = llvm.create_target_data(self.layout)
             for g in module.global_variables:
                 check(self.native, "global data unsupported")
                 self.global_data(g)

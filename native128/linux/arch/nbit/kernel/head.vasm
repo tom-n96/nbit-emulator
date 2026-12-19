@@ -5,7 +5,8 @@ mov #nbit_vector,r4
 mtsr vbr,r4
 clr r4
 mtsr status,r4
-call.m #C_6E6269745F6561726C795F696E6974
+mov r0,r4
+call.m #C_6E6269745F626F6F745F737461636B
 ; start_kernel(void). Its object must be supplied by the kernel build.
 call.m #C_73746172745F6B65726E656C
 halt

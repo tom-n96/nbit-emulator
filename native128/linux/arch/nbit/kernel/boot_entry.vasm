@@ -1,0 +1,15 @@
+; Minimal interrupt and early console entries for the pre-scheduler image.
+.global nbit_vector
+nbit_vector:
+mov #5,r4
+halt
+
+; _printk(fmt, text) transfers both pointer arguments to the UART formatter.
+.global C_5F7072696E746B
+C_5F7072696E746B:
+mov #C_6E6269745F6561726C795F7072696E746B,r2
+
+; nbit_boot_halt(result) leaves the diagnostic in R4.
+.global C_6E6269745F626F6F745F68616C74
+C_6E6269745F626F6F745F68616C74:
+halt
