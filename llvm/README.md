@@ -33,4 +33,28 @@ The word example passes a stack pointer through a store, load and separate funct
 
 The backend handles scalar integer arithmetic, shifts, comparisons, select, casts, branches, phi nodes, direct fixed-arity calls, static stack allocation, scalar pointer indexing and loads/stores of bytes, 16-, 32-, 64-bit or full-width values within the word size. Use align 1 for stack objects. Unsupported instructions such as division, indirect calls and atomic accesses produce errors. Optimizations can introduce unsupported IR.
 
-This is a bare-metal profile. Global data, external libraries, object linking, OS services, kernel code generation and the privileged Linux port remain outside this backend. The native128 experiments keep their existing ABI.
+This is a bare-metal profile. Use the separate native object mode below for kernel experiments, external symbols and limited global data support.
+
+## Native128 Clang frontend for Linux
+
+The Linux profile uses a project-local Clang 20 frontend linked against libclang-cpp and LLVM. Its TargetInfo sets big-endian byte order, 128-bit pointers, long and long long, and 32-bit int before Clang builds the AST. The Linux overlay uses _BitInt(64) for fixed-width 64-bit integers. The profile currently fixes the native object ABI at 128 bits. The variable-width IR examples above retain their separate bare-metal ABI.
+
+On Apple Silicon, from the project root, prepare the Python environment above, then run the following with Conda installed.
+
+```sh
+export LLVM_PREFIX="$PWD/build/llvm20"
+conda create --yes --prefix "$LLVM_PREFIX" --file llvm/clang20-osx-arm64.txt
+llvm/build-clang.sh
+build/llvm-env/bin/python -B llvm/test_clang.py
+```
+
+The explicit package list pins the development libraries used on macOS arm64. On other hosts supply a compatible LLVM 20.1.8 installation with Clang C++ headers, libclang-cpp and libLLVM via LLVM_PREFIX. Other platforms have not been tested.
+
+```sh
+build/nbit-clang native128/probe/pointer.c > build/pointer.ll
+./nbit-llc --native-object --bits 128 -O build/pointer.ll -o build/pointer.vasm
+```
+
+The driver consumes freestanding C or a preprocessed translation unit. Kbuild handles the include paths through the host preprocessor. Clang parses C, computes layouts and emits verified LLVM IR. The standalone backend applies LLVM passes and emits assembly for the Java assembler and linker. Native objects share the C symbol encoding used by the assembly entry points. This driver does not install a target in system Clang or llc.
+
+The regression test verifies C structure offsets, computes a known object bound and dereferences a bit-127 stack pointer across two linked objects. See [Kbuild](../native128/KBUILD.md) for kernel tests and limitations.

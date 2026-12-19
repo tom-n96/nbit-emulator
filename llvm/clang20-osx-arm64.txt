@@ -1,0 +1,13 @@
+@EXPLICIT
+https://conda.anaconda.org/conda-forge/osx-arm64/llvmdev-20.1.8-h2a294ea_2.conda#ee8a68a4d383a56079b0afa8bc800650
+https://conda.anaconda.org/conda-forge/osx-arm64/libllvm20-20.1.8-h135d4c8_2.conda#bbf2d5a4943b8992cc3183ae5d5f9c6b
+https://conda.anaconda.org/conda-forge/osx-arm64/clangdev-20.1.8-default_h8a6bce8_19.conda#88e073f942d442df188d816df223212e
+https://conda.anaconda.org/conda-forge/osx-arm64/libclang-cpp-20.1.8-default_h8a6bce8_19.conda#4997d98f0c22db271c94ce42676e4190
+https://conda.anaconda.org/conda-forge/osx-arm64/libclang-cpp20.1-20.1.8-default_h8a6bce8_19.conda#54d8604a1c5a509e96e669d63b07006b
+https://conda.anaconda.org/conda-forge/osx-arm64/libcxx-23.1.7-hc645fd0_0.conda#029d26f5a8cf8145023fd2cdb4336726
+https://conda.anaconda.org/conda-forge/osx-arm64/libzlib-1.3.2-hd9a3630_4.conda#87e9d8590f17813936953658ccbaa72d
+https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.6.0-hc9dc16f_0.conda#0e9b9855283934934f2aea29583c27e2
+https://conda.anaconda.org/conda-forge/osx-arm64/libxml2-16-2.15.4-h01de95e_2.conda#781be1b47b69af635f7c575cdade37db
+https://conda.anaconda.org/conda-forge/osx-arm64/libiconv-1.18-he4c29f2_3.conda#17f4744c0873e9f77ac9b5cd0a27c187
+https://conda.anaconda.org/conda-forge/osx-arm64/icu-79.1-py311h7f96da7_0.conda#401fd0e9c5a5dad761b9088dd437a0b2
+https://conda.anaconda.org/conda-forge/osx-arm64/liblzma-5.8.5-hd9a3630_0.conda#8c0ec74b1204ba098ca729b0aa8e7130

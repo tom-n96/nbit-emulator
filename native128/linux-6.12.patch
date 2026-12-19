@@ -165,7 +165,7 @@
  
  /* Compiler specific macros. */
 -#ifdef __clang__
-+#if defined(__NCC__) && defined(__nbit__)
++#if defined(__nbit__)
 +#include <asm/compiler.h>
 +#elif defined(__clang__)
  #include <linux/compiler-clang.h>
@@ -212,6 +212,18 @@
  
  #define div64_long(x, y) div64_s64((x), (y))
  #define div64_ul(x, y)   div64_u64((x), (y))
+@@ -244,7 +244,11 @@
+ 	 * Extract the sign before the multiplication and put it back
+ 	 * afterwards if needed.
+ 	 */
++#ifdef __nbit__
++	ret = mul_u64_u64_shr(a < 0 ? 0 - (u64)a : (u64)a, b, shift);
++#else
+ 	ret = mul_u64_u64_shr(abs(a), b, shift);
++#endif
+ 
+ 	if (a < 0)
+ 		ret = -((s64) ret);
 --- a/include/linux/types.h
 +++ b/include/linux/types.h
 @@ -48,7 +48,7 @@
@@ -219,7 +231,7 @@
  #endif /* CONFIG_UID16 */
  
 -#if defined(__GNUC__)
-+#if defined(__GNUC__) || defined(__NCC__)
++#if defined(__GNUC__) || defined(__nbit__)
  typedef __kernel_loff_t		loff_t;
  #endif
  
@@ -228,7 +240,7 @@
  typedef u32			uint32_t;
  
 -#if defined(__GNUC__)
-+#if defined(__GNUC__) || defined(__NCC__)
++#if defined(__GNUC__) || defined(__nbit__)
  typedef u64			uint64_t;
  typedef u64			u_int64_t;
  typedef s64			int64_t;
@@ -368,3 +380,45 @@
  
  #define SIGHUP		 1
  #define SIGINT		 2
+diff --git a/include/uapi/linux/sysinfo.h b/include/uapi/linux/sysinfo.h
+--- a/include/uapi/linux/sysinfo.h
++++ b/include/uapi/linux/sysinfo.h
+@@ -19,7 +19,9 @@
+ 	__kernel_ulong_t totalhigh;	/* Total high memory size */
+ 	__kernel_ulong_t freehigh;	/* Available high memory size */
+ 	__u32 mem_unit;			/* Memory unit size in bytes */
++#ifndef __nbit__
+ 	char _f[20-2*sizeof(__kernel_ulong_t)-sizeof(__u32)];	/* Padding: libc5 uses this.. */
++#endif
+ };
+ 
+ #endif /* _LINUX_SYSINFO_H */
+diff --git a/include/vdso/math64.h b/include/vdso/math64.h
+--- a/include/vdso/math64.h
++++ b/include/vdso/math64.h
+@@ -10,7 +10,13 @@
+ 	while (dividend >= divisor) {
+ 		/* The following asm() prevents the compiler from
+ 		   optimising this loop into a modulo operation.  */
++#ifdef __nbit__
++		unsigned long wide = dividend;
++		asm("" : "+rm"(wide));
++		dividend = wide;
++#else
+ 		asm("" : "+rm"(dividend));
++#endif
+ 
+ 		dividend -= divisor;
+ 		ret++;
+diff --git a/include/linux/u64_stats_sync.h b/include/linux/u64_stats_sync.h
+--- a/include/linux/u64_stats_sync.h
++++ b/include/linux/u64_stats_sync.h
+@@ -62,7 +62,7 @@
+ #include <linux/seqlock.h>
+ 
+ struct u64_stats_sync {
+-#if BITS_PER_LONG == 32
++#if BITS_PER_LONG != 64
+ 	seqcount_t	seq;
+ #endif
+ };

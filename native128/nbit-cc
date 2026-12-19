@@ -3,6 +3,12 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 if [[ ${1:-} == --version ]]; then echo 'nbit-cc 0.1.0'; exit; fi
 if [[ ${1:-} == -print-file-name=plugin ]]; then echo plugin; exit; fi
+compiler=${NBIT_CC:-clang}
+case "$compiler" in
+    clang) defines=(-D__NBIT_CLANG__=1) ;;
+    ncc) defines=(-D__NCC__=100) ;;
+    *) echo "Expected NBIT_CC=clang or ncc" >&2; exit 1 ;;
+esac
 args=()
 mode=
 dest=
@@ -17,22 +23,33 @@ while (($#)); do
     esac
     shift
 done
-cpp=(cc -E -P -undef -D__NCC__=100 -D__SIZEOF_INT128__=16 -D__nbit__ -D__SIZEOF_LONG__=16 -D__SIZEOF_POINTER__=16 -D__SIZEOF_LONG_LONG__=16 -D__CHAR_BIT__=8 -D__SIZEOF_INT__=4 -D__BYTE_ORDER__=4321 -D__ORDER_BIG_ENDIAN__=4321 -D__ORDER_LITTLE_ENDIAN__=1234)
+cpp=(cc -E -P -undef "${defines[@]}" -D__SIZEOF_INT128__=16 -D__nbit__ -D__SIZEOF_LONG__=16 -D__SIZEOF_POINTER__=16 -D__SIZEOF_LONG_LONG__=16 -D__CHAR_BIT__=8 -D__SIZEOF_INT__=4 -D__BYTE_ORDER__=4321 -D__ORDER_BIG_ENDIAN__=4321 -D__ORDER_LITTLE_ENDIAN__=1234)
 if [[ $mode == -E ]]; then
     if [[ -n $dest ]]; then args+=(-o "$dest"); fi
     exec "${cpp[@]}" "${args[@]}"
 fi
 [[ ( $mode == -c || $mode == -S ) && -n $dest ]] || exit 1
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/error" "$tmp/unit.i" "$tmp/unit.nobj"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/unit.ll" "$tmp/unit.vasm" "$tmp/error" "$tmp/unit.i" "$tmp/unit.nobj"; rmdir "$tmp"' EXIT
 "${cpp[@]}" "${args[@]}" -o "$tmp/unit.i"
 if [[ $mode == -S ]]; then
     if [[ "$dest" == *devicetable-offsets.s || "$dest" == *bounds.s || "$dest" == *asm-offsets.s ]]; then
+        if [[ $compiler == clang ]]; then
+            python3 "$root/llvm/offsets.py" "$root/build/nbit-clang" "$tmp/unit.i" "$dest"
+            exit
+        fi
         python3 "$root/native128/layout.py" "$tmp/unit.i" "$dest"
         exit
     fi
     echo "nbit-cc: no kernel assembly lowering for $dest" >&2
     exit 1
+fi
+if [[ $compiler == clang ]]; then
+    "$root/build/nbit-clang" "$tmp/unit.i" > "$tmp/unit.ll"
+    "$root/nbit-llc" --native-object --bits 128 -O "$tmp/unit.ll" -o "$tmp/unit.vasm"
+    java -jar "$root/nbit.jar" obj128 "$tmp/unit.vasm" "$tmp/unit.nobj"
+    cp "$tmp/unit.nobj" "$dest"
+    exit
 fi
 if ! java -jar "$root/nbit.jar" obj128 "$tmp/unit.i" "$tmp/unit.nobj" 2>"$tmp/error"; then
     cat "$tmp/error" >&2

@@ -18,7 +18,23 @@ if [[ "${2:-}" == install ]]; then
 fi
 [[ -f $tree/arch/nbit/Kconfig && -f nbit.jar ]] || { echo "Run build.sh and install the overlay first" >&2; exit 1; }
 # Kbuild tracks changed compiler commands. Recompile stale objects when the JAR changes.
-compiler_id=$(shasum -a 256 nbit.jar | cut -c1-16)
+export NBIT_CC=${NBIT_CC:-clang}
+inputs=(nbit.jar native128/nbit-cc)
+if [[ $NBIT_CC == clang ]]; then
+    [[ -x build/nbit-clang ]] || { echo "Build the frontend with llvm/build-clang.sh" >&2; exit 1; }
+    inputs+=(build/nbit-clang llvm/backend.py llvm/offsets.py)
+elif [[ $NBIT_CC != ncc ]]; then
+    echo "Unknown NBIT_CC: $NBIT_CC" >&2
+    exit 1
+fi
+compiler_id=$(shasum -a 256 "${inputs[@]}" | shasum -a 256 | cut -c1-16)
+probe() {
+    if [[ $1 == *.c && $NBIT_CC == clang ]]; then
+        nbit-cc -c "$1" -o "$2"
+    else
+        java -jar nbit.jar obj128 "$1" "$2"
+    fi
+}
 flags=("KCFLAGS=-D__NBIT_COMPILER_ID=0x${compiler_id}ULL" -C "$tree" ARCH=nbit "NBIT_JAR=$root/nbit.jar" CC=nbit-cc LD=nbit-ld HOSTCC=cc)
 if [[ -n ${NBIT_AR:-} ]]; then
     flags+=("AR=$NBIT_AR")
@@ -33,7 +49,17 @@ if [[ $(uname) == Darwin ]]; then
     flags+=("HOSTCFLAGS=-O2 -I$host")
 fi
 km() { "${MAKE:-make}" "${flags[@]}" "$@"; }
-case "${2:-abi}" in
+case "${2:-math}" in
+config) km nbit_defconfig ;;
+init/main.ll|kernel/fork.ll)
+    [[ $NBIT_CC == clang ]] || { echo "LLVM IR requires NBIT_CC=clang" >&2; exit 1; }
+    km "${2%.ll}.i"
+    tmp=$(mktemp -d build/ir.XXXXXX)
+    ir="$tmp/$(basename "$2")"
+    build/nbit-clang "$tree/${2%.ll}.i" >"$ir"
+    grep -q '^target triple = "nbit-unknown-none"' "$ir"
+    echo "Verified LLVM IR in $ir"
+    ;;
 abi)
     km nbit_defconfig
     km prepare arch/nbit/kernel/{abi,layout,irq,head}.o
@@ -50,7 +76,7 @@ init)
     java -jar nbit.jar extract128 "$tree/init/main.o" "$tmp/options.o" cmdline_has_extra_options
     java -jar nbit.jar extract128 "$tree/init/version.o" "$tmp/banner.o" linux_banner
     java -jar nbit.jar obj128 native128/probe/start.vasm "$tmp/start.o"
-    java -jar nbit.jar obj128 native128/probe/init.c "$tmp/probe.o"
+    probe native128/probe/init.c "$tmp/probe.o"
     nbit-ld -o "$tmp/init.nimg" "$tree/arch/nbit/kernel/early.o" "$tmp"/*.o
     java -jar nbit.jar boot128 "$tmp/init.nimg" | tee "$tmp/result"
     grep -q '^Linux version 6[.]12' "$tmp/result"
@@ -81,7 +107,7 @@ timer)
     km arch/nbit/kernel/{timer,vector}.o
     tmp=$(mktemp -d build/timer.XXXXXX)
     for f in native128/probe/{timer.c,wait.vasm,start.vasm}; do
-        java -jar nbit.jar obj128 "$f" "$tmp/$(basename "$f").o"
+        probe "$f" "$tmp/$(basename "$f").o"
     done
     nbit-ld -o "$tmp/timer.nimg" "$tree/arch/nbit/kernel/"{timer,vector}.o "$tmp"/*.o
     java -jar nbit.jar boot128 "$tmp/timer.nimg" | tee "$tmp/result"
@@ -92,7 +118,7 @@ math)
     km lib/math/{int_sqrt,gcd}.o
     tmp=$(mktemp -d build/math.XXXXXX)
     for f in native128/probe/math.c native128/probe/check.c native128/probe/pointer.c native128/probe/start.vasm; do
-        java -jar nbit.jar obj128 "$f" "$tmp/$(basename "$f").o"
+        probe "$f" "$tmp/$(basename "$f").o"
     done
     nbit-ld -o "$tmp/test.nimg" "$tree/lib/math/"{int_sqrt,gcd}.o "$tmp"/*.o
     java -jar nbit.jar boot128 "$tmp/test.nimg" | tee "$tmp/result"

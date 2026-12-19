@@ -24,6 +24,11 @@ typedef struct { unsigned long pgprot; } pgprot_t;
 /* NOMMU: the direct map starts at the first physical frame. */
 #define virt_to_page(addr) pfn_to_page(__pa(addr) >> PAGE_SHIFT)
 #define page_to_virt(page) __va(page_to_pfn(page) << PAGE_SHIFT)
+#define page_to_phys(page) (page_to_pfn(page) << PAGE_SHIFT)
+#define clear_page(dst) __builtin_memset((dst), 0, PAGE_SIZE)
+#define copy_page(dst, src) __builtin_memcpy((dst), (src), PAGE_SIZE)
+#define clear_user_page(dst, addr, page) clear_page(dst)
+#define copy_user_page(dst, src, addr, page) copy_page(dst, src)
 #include <asm-generic/getorder.h>
 #endif
 #endif
