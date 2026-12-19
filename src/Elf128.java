@@ -39,12 +39,12 @@ final class Elf128 {
         b.put(u.code);
         b.position(rela);
         for (var ref:u.refs)
-            b.putLong(ref.offset()).putInt(indices.get(ref.symbol())).putInt(ref.relative()?PC:ABS).putLong(0);
+            b.putLong(ref.offset()).putInt(indices.get(ref.symbol())).putInt(ref.relative()?PC:ABS).putLong(ref.addend());
         b.position(sym);
         int offset=0;
         for (int i=0;i<symbols.size();i++) {
             String s=symbols.get(i);
-            b.putInt(offset).put((byte)(i>=firstGlobal?16:0)).put((byte)0);
+            b.putInt(offset).put((byte)(u.weak.contains(s)?32:i>=firstGlobal?16:0)).put((byte)0);
             b.putShort((short)(u.labels.containsKey(s)?TEXT:0)).putLong(u.labels.getOrDefault(s,0)).putLong(0);
             offset+=s.length()+1;
         }
@@ -90,17 +90,19 @@ final class Elf128 {
                 String name=new String(strings.array(),strings.arrayOffset()+start,end-start,StandardCharsets.US_ASCII);
                 names.add(name);
                 int index=symbols.getShort(pos+6);
+                int binding=(symbols.get(pos+4)&255)>>>4;
+                if (binding==2) unit.weak.add(name);
                 if (index==0) continue;
                 if (index!=TEXT || unit.labels.put(name,Math.toIntExact(symbols.getLong(pos+8)))!=null)
                     throw new IOException("Invalid symbol "+name);
-                if ((symbols.get(pos+4)&16)!=0) unit.exports.add(name);
+                if (binding==1 || binding==2) unit.exports.add(name);
             }
             while (rel.hasRemaining()) {
                 int at=Math.toIntExact(rel.getLong());
                 String name=names.get(rel.getInt());
                 int type=rel.getInt();
-                if ((type!=ABS && type!=PC) || rel.getLong()!=0) throw new IOException("Unsupported relocation");
-                unit.refs.add(new Link128.Ref(at,name,type==PC));
+                if (type!=ABS && type!=PC) throw new IOException("Unsupported relocation");
+                unit.refs.add(new Link128.Ref(at,name,type==PC,rel.getLong()));
             }
             unit.validate();
             return unit;

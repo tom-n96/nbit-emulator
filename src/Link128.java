@@ -8,13 +8,16 @@ import java.util.*;
 public final class Link128 {
     static final int IMAGE=0x4e494d01;
     static final int LIMIT=64<<20;
-    record Ref(int offset,String symbol,boolean relative) {}
+    record Ref(int offset,String symbol,boolean relative,long addend) {
+        Ref(int offset,String symbol,boolean relative) { this(offset,symbol,relative,0); }
+    }
     static String symbol(String name) {
         return "C_"+HexFormat.of().withUpperCase().formatHex(name.getBytes(StandardCharsets.UTF_8));
     }
     static final class Unit {
         byte[] code;
         final Map<String,Integer> labels=new TreeMap<>();
+        final Set<String> weak=new TreeSet<>();
         final Set<String> exports=new TreeSet<>();
         final List<Ref> refs=new ArrayList<>();
         void validate() throws IOException {
@@ -67,30 +70,92 @@ public final class Link128 {
             return board;
         }
     }
+    // Tail markers in our ET_REL dialect retain the input table boundaries.
+    // The final link groups each table in object order, including empty levels.
+    record Table(String section,String marker,String start,String end,int stride) {}
+    static final List<Table> TABLES=tables();
+    private static List<Table> tables() {
+        List<Table> out=new ArrayList<>();
+        out.add(new Table("__param","NBIT_PARAM_BEGIN","__start___param","__stop___param",80));
+        out.add(new Table(".init.setup","NBIT_SETUP_BEGIN","__setup_start","__setup_end",48));
+        out.add(new Table(".initcallearly.init","NBIT_EARLY","__initcall_start",null,16));
+        for (String level:List.of("0","1","2","3","4","5","rootfs","6","7")) {
+            String marker="NBIT_CALL_"+level.toUpperCase(Locale.ROOT);
+            out.add(new Table(".initcall"+level+".init",marker,"__initcall"+level+"_start",null,16));
+            out.add(new Table(".initcall"+level+"s.init",marker+"S",null,level.equals("7")?"__initcall_end":null,16));
+        }
+        out.add(new Table(".con_initcall.init","NBIT_CON","__con_initcall_start","__con_initcall_end",16));
+        return List.copyOf(out);
+    }
+
+    private static final class Placement {
+        final Unit unit;
+        final int[] input=new int[TABLES.size()+2], output=new int[TABLES.size()+1];
+        Placement(Unit unit) throws IOException {
+            this.unit=unit;
+            unit.validate();
+            input[input.length-1]=unit.code.length;
+            for (int i=TABLES.size();i>0;i--) {
+                Table t=TABLES.get(i-1);
+                input[i]=unit.labels.getOrDefault(t.marker,input[i+1]);
+                if (length(i)<0 || length(i)%t.stride!=0) throw new IOException("Invalid "+t.section);
+            }
+        }
+        int length(int i) { return input[i+1]-input[i]; }
+        int offset(int pos) {
+            for (int i=0;i<output.length;i++)
+                if (pos<input[i+1]) return output[i]+pos-input[i];
+            return output[0]+input[1];
+        }
+    }
     static Image link(List<Unit> units) throws IOException {
         Map<String,Integer> globals=new TreeMap<>();
-        int size=0;
-        for (Unit unit:units) {
-            unit.validate();
-            for (String label:unit.exports)
-                if (globals.put(label,size+unit.labels.get(label))!=null) throw new IOException("Duplicate export "+label);
-            size=Math.addExact(size,unit.code.length);
-            if (size>LIMIT || size>=Boot128.SP.subtract(Boot128.BASE).intValueExact())
-                throw new IOException("Image reaches boot stack");
+        Set<String> strong=new HashSet<>();
+        List<Placement> placements=new ArrayList<>();
+        for (Unit unit:units) placements.add(new Placement(unit));
+        int size=0,code=0;
+        for (int i=0;i<=TABLES.size();i++) {
+            Table t=i==0?null:TABLES.get(i-1);
+            if (t!=null && t.start!=null) globals.put(symbol(t.start),size);
+            for (Placement place:placements) {
+                place.output[i]=size;
+                int mask=i==0 ? 31 : 15;
+                size=Math.addExact(size,(place.length(i)+mask)&~mask);
+                if (size>LIMIT || size>=Boot128.SP.subtract(Boot128.BASE).intValueExact())
+                    throw new IOException("Image reaches boot stack");
+            }
+            if (i==0) code=size;
+            if (t!=null && t.end!=null) globals.put(symbol(t.end),size);
         }
-        if (!globals.containsKey("_START") || globals.get("_START")>=size) throw new IOException("Missing _start");
+        strong.addAll(globals.keySet());
+        for (Placement place:placements) {
+            Unit unit=place.unit;
+            for (String label:unit.exports) {
+                int location=place.offset(unit.labels.get(label));
+                if (unit.weak.contains(label)) globals.putIfAbsent(label,location);
+                else {
+                    if (!strong.add(label)) throw new IOException("Duplicate export "+label);
+                    globals.put(label,location);
+                }
+            }
+        }
+        if (!globals.containsKey("_START") || globals.get("_START")>=code) throw new IOException("Missing _start");
         byte[] bytes=new byte[size];
-        int base=0;
-        for (Unit unit:units) {
-            System.arraycopy(unit.code,0,bytes,base,unit.code.length);
+        for (Placement place:placements) {
+            Unit unit=place.unit;
+            for (int i=0;i<place.output.length;i++)
+                System.arraycopy(unit.code,place.input[i],bytes,place.output[i],place.length(i));
             for (Ref ref:unit.refs) {
                 Integer target=globals.get(ref.symbol);
-                if (unit.labels.containsKey(ref.symbol)) target=base+unit.labels.get(ref.symbol);
-                if (target==null) throw new IOException("Unresolved symbol "+ref.symbol);
-                int at=base+ref.offset;
-                put(bytes,at,ref.relative ? BigInteger.valueOf(target-at-16L) : Boot128.BASE.add(BigInteger.valueOf(target)));
+                if (unit.labels.containsKey(ref.symbol) && !unit.weak.contains(ref.symbol))
+                    target=place.offset(unit.labels.get(ref.symbol));
+                if (target==null && !unit.weak.contains(ref.symbol)) throw new IOException("Unresolved symbol "+ref.symbol);
+                int at=place.offset(ref.offset);
+                if (place.offset(ref.offset+15)!=at+15) throw new IOException("Split relocation");
+                BigInteger address=target==null ? BigInteger.ZERO : Boot128.BASE.add(BigInteger.valueOf(target));
+                address=address.add(BigInteger.valueOf(ref.addend));
+                put(bytes,at,ref.relative ? address.subtract(Boot128.BASE).subtract(BigInteger.valueOf(at+16L)) : address);
             }
-            base+=unit.code.length;
         }
         return new Image(bytes,globals.get("_START"));
     }

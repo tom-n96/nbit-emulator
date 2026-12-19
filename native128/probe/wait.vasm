@@ -1,0 +1,12 @@
+.global C_776169745F7469636B
+C_776169745F7469636B:
+mov #nbit_vector,r4
+mtsr vbr,r4
+mov #128,r4
+call.m #C_6E6269745F636C6F636B5F61726D
+mov #2,r4
+mtsr status,r4
+wfi
+clr r4
+mtsr status,r4
+ret

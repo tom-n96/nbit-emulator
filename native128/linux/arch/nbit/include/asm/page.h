@@ -10,6 +10,7 @@
 #define __pa(x) ((unsigned long)(x))
 #define __va(x) ((void *)(unsigned long)(x))
 #ifndef __ASSEMBLY__
+typedef struct page *pgtable_t;
 typedef struct { unsigned long pte; } pte_t;
 typedef struct { unsigned long pgd; } pgd_t;
 typedef struct { unsigned long pgprot; } pgprot_t;
@@ -20,6 +21,9 @@ typedef struct { unsigned long pgprot; } pgprot_t;
 #define __pgd(x) ((pgd_t){(x)})
 #define __pgprot(x) ((pgprot_t){(x)})
 #include <asm-generic/memory_model.h>
+/* NOMMU: the direct map starts at the first physical frame. */
+#define virt_to_page(addr) pfn_to_page(__pa(addr) >> PAGE_SHIFT)
+#define page_to_virt(page) __va(page_to_pfn(page) << PAGE_SHIFT)
 #include <asm-generic/getorder.h>
 #endif
 #endif

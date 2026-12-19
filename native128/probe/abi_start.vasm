@@ -1,5 +1,11 @@
 .global _start
 _start:
+call.m #C_6E6269745F6C61796F7574
+cmp #112,r4
+jz check_irq
+clr r4
+halt
+check_irq:
 call.m #C_6E6269745F6972715F616269
 cmp #1,r4
 jz go

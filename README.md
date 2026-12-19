@@ -2,7 +2,7 @@
 
 See the [configurable LLVM IR backend](llvm/README.md) for width-selectable bare-metal code generation with `nbit-llc`.
 
-See the [experimental native128 platform](native128/README.md) for high-address boot, supervisor and MMU tests, and [Linux 6.12 Kbuild tests](native128/KBUILD.md). The full kernel build is incomplete.
+See the [experimental native128 platform](native128/README.md) for high-address boot, supervisor and MMU tests, and [Linux 6.12 Kbuild tests](native128/KBUILD.md). The standalone init test runs selected Linux code on the guest. The full kernel build is incomplete.
 
 Java 17+ emulator and integer C compiler for macOS, Windows and Linux. Build from the repository root with `sh build.sh` to create `nbit.jar`. No third-party dependencies are required.
 

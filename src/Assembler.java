@@ -94,6 +94,36 @@ public final class Assembler {
     void word(int value) { out.write(value >>> 8); out.write(value); }
 
     void line(String s) {
+        if (unit!=null && (s.equals(".align16") || s.equals(".align32"))) {
+            int mask=s.equals(".align32") ? 31 : 15;
+            while ((out.size()&mask)!=0) out.write(0);
+            return;
+        }
+        if (unit!=null && s.startsWith(".zero ")) {
+            int count=Integer.parseInt(s.substring(6));
+            if (count<0 || count>Link128.LIMIT-out.size()) throw new IllegalArgumentException("Invalid zero fill");
+            out.writeBytes(new byte[count]);
+            return;
+        }
+        if (unit!=null && s.startsWith(".scalar ")) {
+            String[] fields=s.split(" +");
+            int bits=Integer.parseInt(fields[1]);
+            if (!Set.of(8,16,32,64,128).contains(bits)) throw new IllegalArgumentException("Invalid scalar");
+            String value=fields[2];
+            if (value.startsWith("C_")) {
+                if (bits!=128) throw new IllegalArgumentException("Invalid pointer width");
+                int plus=value.indexOf('+');
+                long offset=plus<0 ? 0 : Long.parseLong(value.substring(plus+1));
+                if (resolving) unit.refs.add(new Link128.Ref(out.size(),
+                        plus<0 ? value : value.substring(0,plus),false,offset));
+            }
+            BigInteger n=value.startsWith("C_") ? BigInteger.ZERO : new BigInteger(value);
+            for (int i=bits-8;i>=0;i-=8) out.write(n.shiftRight(i).intValue());
+            return;
+        }
+        if (unit!=null && s.startsWith(".weak ")) {
+            unit.weak.add(s.substring(6).strip().toUpperCase(Locale.ROOT)); return;
+        }
         if (unit!=null && s.toLowerCase(Locale.ROOT).startsWith(".global ")) {
             unit.exports.add(s.substring(8).strip().toUpperCase(Locale.ROOT)); return;
         }

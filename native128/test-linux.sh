@@ -7,7 +7,7 @@ mkdir -p build
 echo "a51e271e78ec485015762a62838c2919a050b1fceb9cf6d0e306558ab97ff846  $src" | shasum -a 256 -c -
 cc -E -P -nostdinc -I native128/include "$src" >build/int_sqrt128.c
 tmp=$(mktemp -d build/link.XXXXXX)
-for file in build/int_sqrt128.c native128/probe/pointer.c native128/probe/check.c native128/probe/start.vasm; do
+for file in build/int_sqrt128.c native128/probe/pointer.c native128/probe/check.c native128/probe/sqrt_main.c native128/probe/start.vasm; do
     java -jar nbit.jar obj128 "$file" "$tmp/$(basename "$file").nobj"
 done
 java -jar nbit.jar link128 "$tmp/probe.nimg" "$tmp"/*.nobj

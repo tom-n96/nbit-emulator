@@ -35,4 +35,4 @@ Big-endian, 8-bit char, 16-bit short, 32-bit int, 128-bit long, long long, point
 
 ## Linux port
 
-See the [Kbuild instructions and current limits](KBUILD.md) for the arch/nbit overlay, kernel patch, native ABI and Linux math tests, and the incomplete vmlinux build.
+See the [Kbuild instructions and current limits](KBUILD.md) for the arch/nbit overlay, kernel patch, ABI, timer, math, console, registration and isolated Linux init tests, and the incomplete vmlinux build.

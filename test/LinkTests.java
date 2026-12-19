@@ -38,6 +38,69 @@ final class LinkTests {
             for (int i=0;i<2000 && !board.cpu.halted;i++) board.cpu.step();
             if (!board.cpu.halted || !board.cpu.register(4).testBit(127) ||
                     !board.cpu.register(0).equals(Boot128.SP)) throw new AssertionError("Cross-unit pointer");
+            var callback=Assembler.object(Ncc.unit("""
+                static long add(int n) { return n + 1; }
+                long (*panic_blink)(int state) = add;
+                unsigned int calls = 9;
+                long invoke(long (*fn)(int),int n) { return (*fn)(n); }
+                """));
+            var driver=Assembler.object(Ncc.unit("""
+                extern long (*panic_blink)(int state);
+                extern unsigned int calls;
+                long invoke(long (*fn)(int),int n);
+                enum { LO = 1, HI = 2, BOTH = (LO | HI) };
+                typedef struct { unsigned int id; } nested_t;
+                struct context { union { nested_t nested; unsigned int id; }; unsigned long regs[1 << 4]; unsigned long status; };
+                unsigned long inspect(struct context *ctx) {
+                    return ctx->regs[15] + ctx->id + ctx->status;
+                }
+                unsigned long main(void) {
+                    struct context ctx;
+                    long (*local)(int) = panic_blink;
+                    calls = invoke(local,calls);
+                    typeof(calls) remaining = BOTH;
+                    do { remaining -= 1; } while (remaining);
+                    ctx.nested.id = calls + remaining;
+                    ctx.regs[15] = 1UL << 127;
+                    ctx.status = sizeof(struct context);
+                    return inspect(&ctx);
+                }
+                """));
+            Files.delete(obj); Files.delete(image);
+            callback.write(obj);
+            Link128.link(List.of(entry,Link128.read(obj),driver)).write(image);
+            board=Link128.load(image);
+            for (int i=0;i<5000 && !board.cpu.halted;i++) board.cpu.step();
+            if (!board.cpu.halted || !board.cpu.register(4).equals(java.math.BigInteger.valueOf(298).setBit(127))
+                    || !board.cpu.register(0).equals(Boot128.SP)) throw new AssertionError("Callback and frame");
+            try {
+                Ncc.unit("int f(int x){return x;} long (*g)(int) = f;");
+                throw new AssertionError("callback signature mismatch accepted");
+            } catch (IllegalArgumentException expected) {
+                if (!expected.getMessage().contains("incompatible callback")) throw expected;
+            }
+            var records=Assembler.object(Ncc.unit("""
+                extern int missing(void);
+                int unused(void) { return missing(); }
+                struct item { unsigned long value; unsigned int flag:3; };
+                static struct item initial = { .value = 1UL << 127, .flag = 2 };
+                static const char *names[] = { "first", "last" };
+                unsigned long main(void) {
+                    struct item copy;
+                    copy = initial;
+                    copy.flag = 5;
+                    switch (copy.flag) {
+                    case 5: return copy.value + names[1][0] + initial.flag;
+                    default: return 0;
+                    }
+                }
+                """));
+            Files.delete(image);
+            Link128.link(List.of(entry,Extract128.select(records,List.of("main")))).write(image);
+            board=Link128.load(image);
+            for (int i=0;i<20000 && !board.cpu.halted;i++) board.cpu.step();
+            if (!board.cpu.halted || !board.cpu.register(4).equals(java.math.BigInteger.valueOf(110).setBit(127)))
+                throw new AssertionError("Selected record and string data: " + board.cpu.register(4));
             Files.write(obj,new byte[]{127,69});
             try { Link128.read(obj); throw new AssertionError("Truncated object"); }
             catch (IOException expected) { /* expected */ }

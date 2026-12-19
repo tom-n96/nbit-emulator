@@ -1,0 +1,56 @@
+; Supervisor timer entry. Save flags before stack arithmetic.
+; user_regs_struct occupies 304 bytes, followed by the original flags.
+.global nbit_vector
+nbit_vector:
+push r1
+sub #304,r0
+mov r4,64(r0)
+mov r5,80(r0)
+mov r6,96(r0)
+mov r7,112(r0)
+mov r8,128(r0)
+mov r9,144(r0)
+mov r10,160(r0)
+mov r11,176(r0)
+mov r12,192(r0)
+mov r13,208(r0)
+mov r14,224(r0)
+mov r15,240(r0)
+mov r0,r4
+add #320,r4
+mov r4,0(r0)
+mov 304(r0),16(r0)
+mfsr epc,r4
+mov r4,32(r0)
+clr 48(r0)
+mfsr saved,r4
+mov r4,256(r0)
+mfsr cause,r4
+mov r4,272(r0)
+cmp #6,r4
+jnz unexpected
+mfsr badaddr,r4
+mov r4,288(r0)
+clr r4
+mtsr timecmp,r4
+mov r0,r4
+call.m #C_6E6269745F74696D65725F696E74657272757074
+mov 64(r0),r4
+mov 80(r0),r5
+mov 96(r0),r6
+mov 112(r0),r7
+mov 128(r0),r8
+mov 144(r0),r9
+mov 160(r0),r10
+mov 176(r0),r11
+mov 192(r0),r12
+mov 208(r0),r13
+mov 224(r0),r14
+mov 240(r0),r15
+add #304,r0
+pop r1
+iret
+unexpected:
+mfsr epc,r5
+mfsr badaddr,r6
+halt
